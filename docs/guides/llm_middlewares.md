@@ -1,0 +1,140 @@
+# LLM Middlewares Architecture in SolidLoop
+
+## 1. Middleware Principles
+
+In `SolidLoop`, the generation of LLM responses (the `LlmCompletionJob` class) is built upon the classic **Chain of Responsibility (Middleware)** pattern, widely used in Rack (Ruby) or Express.js (Node).
+
+**Why is this needed?**
+Instead of having one massive, monolithic `perform` method, the logic is broken down into isolated layers (Middlewares). Each layer is responsible for exactly one specific task (e.g., error handling, payload building, network requests).
+
+### The Middleware Stack (Layered View)
+
+`SolidLoop` processes LLM interactions through a robust, layered stack:
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│ 1. ErrorHandling (Guard)                                 │ ← Catch-all for stability
+├──────────────────────────────────────────────────────────┤
+│ 2. AgentInitialization (Context)                         │ ← Agent logic & MCP setup
+├──────────────────────────────────────────────────────────┤
+│ 3. MessageBuilding (Assembler)                           │ ← DB to OpenAI-style payload
+├──────────────────────────────────────────────────────────┤
+│ 4. EventLogging (Auditor)                                │ ← Full persistence of logs
+├──────────────────────────────────────────────────────────┤
+│ 5. NetworkCalling (Orchestrator)                         │ ← Orchestrates LLM Adapters
+│    │                                                     │
+│    │   ┌─────────────────────────────────────────────┐   │
+│    └───┤ Adapter: Native (The Default Engine)        ├───┘
+│        │ - Clean Faraday Transport                   │
+│        │ - Raw Wire Logging                          │
+│        │ - Shopify EventStreamParser (SSE)           │
+│        └─────────────────────────────────────────────┘
+├──────────────────────────────────────────────────────────┤
+│ 6. ResponseParsing (Finalizer)                           │ ← Final DB commit & metrics
+└──────────────────────────────────────────────────────────┘
+```
+
+**How it works:**
+- Middlewares are arranged in a strict **chain (Pipeline)**.
+- They pass a shared state object to each other — the **`Context`** (`SolidLoop::Pipeline::Context`).
+- There are two phases of data flow:
+  - **"Downstream" (Request phase):** Execution flows top-to-bottom. A layer prepares data (e.g., formats messages) and passes control to the next layer (`@app.call(env)`).
+  - **"Upstream" (Response phase):** Execution returns bottom-to-top. A layer receives the response from nested layers (e.g., the HTTP network response) and can modify it or save results to the database.
+- Any layer can halt the chain simply by not calling `@app.call(env)` (for example, if a rate limit is hit or the loop was cancelled by the user).
+
+**Extensibility (Custom Middlewares):**
+Host applications can inject their own custom layers into this chain without modifying the core gem's source code. You can configure global LLM middlewares via the SolidLoop initializer using the `Pipeline::Builder` DSL (`insert_before`, `insert_after`, `use`, `replace`, `delete`).
+
+For example, suppose you want to inject a custom `SummarizationMiddleware` that compresses older messages to save tokens before sending the payload to the LLM:
+
+```ruby
+# config/initializers/solid_loop.rb
+SolidLoop.configure do |config|
+  config.llm_middlewares.insert_after(SolidLoop::Middlewares::AgentInitialization, SummarizationMiddleware)
+end
+
+# app/services/summarization_middleware.rb
+class SummarizationMiddleware
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    # REQUEST PHASE: We can intercept and modify the state BEFORE the payload is built.
+    # For example, let's keep only the last 10 messages if there are too many.
+    if env.loop.messages.count > 10
+      # Abstract summarization logic:
+      # env.loop.messages = CustomSummarizer.compress(env.loop.messages)
+      Rails.logger.info "SummarizationMiddleware: Compressed context for loop #{env.loop.id}"
+    end
+
+    # Pass control down the chain (to MessageBuilding, NetworkCalling, etc.)
+    @app.call(env)
+
+    # RESPONSE PHASE: Execution returns here after the LLM responds.
+    # (Optional: do something with env.response if needed)
+  end
+end
+```
+
+Another example is **Domain Object Rewriting**. Some legacy or local models return tool calls as raw `<tool_call>` XML tags in the text `content` rather than a standard JSON array. `SolidLoop` ships with a built-in (but disabled by default) `ToolCallXmlParser` middleware that runs on the response phase after `ResponseParsing`. It reads the newly created `env.assistant_message`, parses the XML out of the text, and creates the `tool_calls` records in the database.
+
+To enable it, simply insert it right before the core parser in your initializer:
+```ruby
+# config/initializers/solid_loop.rb
+Rails.application.config.to_prepare do
+  SolidLoop.configure do |config|
+    config.llm_middlewares.insert_before(SolidLoop::Middlewares::ResponseParsing, SolidLoop::Middlewares::ToolCallXmlParser)
+  end
+end
+```
+The core `ResponseParsing` layer will never even know XML was involved, and our custom layer cleanly handles it at the database level.
+
+---
+
+## 2. Default LLM Middlewares Stack
+
+When `LlmCompletionJob` is executed, the following layers run in strict order by default:
+
+### 1. `ErrorHandling`
+* **What it does:** Wraps the entire context-gathering and networking process in a `begin/rescue` block.
+* **Request Phase:** Simply passes control down the chain.
+* **Response Phase:** Catches any exceptions (`StandardError`) thrown by deeper layers. It logs the error with a backtrace and correctly transitions the `SolidLoop::Loop` and its `SolidLoop::Message` to a `failed` status. An exception is `CancellationError`, which quietly stops the thread and marks the status as `success`.
+
+### 2. `AgentInitialization`
+* **What it does:** Prepares the AI Agent instance and initializes connections with the MCP servers assigned to the current loop.
+* **Request Phase:**
+  1. Reads the agent class name from the DB and instantiates it.
+  2. Runs `McpSessionInitializer` to establish connections (TCP/IP or stdio) with all tools before building the formatted text block or JSON structure of the prompts.
+
+### 3. `MessageBuilding`
+* **What it does:** Prepares the data payload for the LLM provider.
+* **Request Phase:**
+  1. Retrieves all previous `Loop.messages` from the DB.
+  2. Formats them into an array of JSON hashes (`[{role: "user", content: "..."}]`).
+  3. Attaches reasoning data from previous turns as internal keys (`_sl_reasoning`, `_sl_signature`) — the adapter will apply the configured `reasoning_strategies` and remove these keys before sending.
+  4. Forms the final `payload` hash that will be sent via HTTP.
+
+### 4. `EventLogging`
+* **What it does:** Responsible for logging requests and responses for debugging purposes (saves records to the `SolidLoop::Event` table).
+* **Request Phase:** Creates an `Event` record in the database with a draft of the request (URL, Headers, assembled Payload). Records the start time.
+* **Response Phase:** Updates the created `Event`, writing the received JSON network response, raw stream chunks (if applicable), and total execution duration.
+
+### 5. `NetworkCalling` & The Adapter Layer
+* **What it does:** The orchestrator of network communication. It doesn't perform HTTP calls directly but delegates them to an **Adapter** (e.g., `SolidLoop::Adapters::Native`).
+* **Request Phase:** 
+  1. Instantiates `SolidLoop::Adapters::Native` (the only built-in adapter).
+  2. If **Streaming** is enabled, it creates a `SolidLoop::Message` in the DB and subscribes to the adapter's chunk callbacks to deliver incremental content in real-time.
+  3. Executes the adapter's `call` method.
+* **Adapter (Native):** The built-in engine that uses **Faraday** for transport and provides raw wire logs. It integrates **Shopify's `event_stream_parser`** for SSE streaming.
+* **Response Phase:** Captures the response, duration, and logs (merged back into `env.log_buffer`) from the adapter and saves them into the `Context`.
+
+### 6. `ResponseParsing`
+* **What it does:** Parses the network result and saves the assistant's message to the database. **Operates exclusively on the return path (Response Phase).**
+* **Response Phase:**
+  1. Reads `Context.response` or the aggregator's result.
+  2. Extracts the response text (`content`) and separates reasoning blocks (`reasoning_content`, `thought`).
+  3. Parses tool calls (`tool_calls`) from the normalized response data.
+  4. Extracts meta-token statistics (`usage`) using **`SolidLoop::LlmMetrics`** (calculating TTFT, TPS, and duration).
+  5. Saves (or updates) the final `SolidLoop::Message` record with the `assistant` role in the database.
+  6. If the LLM invoked tools, this layer enqueues `SolidLoop::ToolExecutionJob` jobs. If no tools were called, it marks the `Loop` as `completed`.

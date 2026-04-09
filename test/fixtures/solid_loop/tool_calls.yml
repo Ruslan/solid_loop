@@ -1,0 +1,19 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  message: one
+  function_name: MyString
+  arguments: MyText
+  result: MyText
+  duration: 1.5
+  is_success: false
+  error_message: MyText
+
+two:
+  message: two
+  function_name: MyString
+  arguments: MyText
+  result: MyText
+  duration: 1.5
+  is_success: false
+  error_message: MyText

@@ -1,0 +1,25 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  loop: one
+  role: MyString
+  content: MyText
+  reasoning_content: MyText
+  status: MyString
+  tokens_prompt: 1
+  tokens_completion: 1
+  tokens_total: 1
+  duration_generation: 1.5
+  error_message: MyText
+
+two:
+  loop: two
+  role: MyString
+  content: MyText
+  reasoning_content: MyText
+  status: MyString
+  tokens_prompt: 1
+  tokens_completion: 1
+  tokens_total: 1
+  duration_generation: 1.5
+  error_message: MyText

@@ -138,3 +138,134 @@ When `LlmCompletionJob` is executed, the following layers run in strict order by
   4. Extracts meta-token statistics (`usage`) using **`SolidLoop::LlmMetrics`** (calculating TTFT, TPS, and duration).
   5. Saves (or updates) the final `SolidLoop::Message` record with the `assistant` role in the database.
   6. If the LLM invoked tools, this layer enqueues `SolidLoop::ToolExecutionJob` jobs. If no tools were called, it marks the `Loop` as `completed`.
+
+---
+
+## 3. Real-World Recipes
+
+### Recipe: Provider Payload Transformation (MCP tool names with `/`)
+
+**The problem.** MCP tools are named with `/` by protocol convention: `trade/submit_order`, `market/get_prices`. OpenAI rejects these with a 400 error — it validates function names against `^[a-zA-Z0-9_-]+$`. The MCP server can't be changed. The gem can't be patched before a demo.
+
+**The solution.** Two middlewares in a symmetric pair: one encodes before the request, one decodes after.
+
+```
+[payload: trade/submit_order]
+        ↓
+  ToolNameEncoder   →  trade__submit_order   (insert_before NetworkCalling)
+        ↓
+  NetworkCalling    →  OpenAI sees a valid name
+        ↓
+  ToolNameDecoder   →  trade/submit_order    (insert_after NetworkCalling)
+        ↓
+  ResponseParsing   →  original name saved to DB, MCP routing works correctly
+```
+
+**Key detail:** the encoder must patch two places in the payload, not just the tool list:
+1. `tools[].function.name` — the tool definitions sent to the LLM
+2. `messages[].tool_calls[].function.name` — the conversation history, because OpenAI validates past tool_call names in the context window too
+
+The decoder only touches `env.normalized_data` (the LLM response) — exactly what needs to be restored before `ResponseParsing` writes to the database.
+
+```ruby
+# app/services/solid_loop/middlewares/tool_name_encoder.rb
+module SolidLoop
+  module Middlewares
+    class ToolNameEncoder
+      def initialize(app) = @app = app
+
+      def call(env)
+        if env.payload
+          encode_tools!(env.payload)
+          encode_messages!(env.payload)
+        end
+        @app.call(env)
+      end
+
+      private
+
+      def encode(name) = name.to_s.gsub("/", "__")
+
+      def encode_tools!(payload)
+        return unless payload[:tools]
+        payload[:tools] = payload[:tools].map do |tool|
+          next tool unless tool.dig(:function, :name)
+          tool.merge(function: tool[:function].merge(name: encode(tool[:function][:name])))
+        end
+      end
+
+      def encode_messages!(payload)
+        return unless payload[:messages]
+        payload[:messages] = payload[:messages].map do |msg|
+          msg = msg.dup
+          if msg[:tool_calls]
+            msg[:tool_calls] = msg[:tool_calls].map do |tc|
+              next tc unless tc.dig(:function, :name)
+              tc.merge(function: tc[:function].merge(name: encode(tc.dig(:function, :name))))
+            end
+          end
+          msg[:name] = encode(msg[:name]) if msg[:name]
+          msg
+        end
+      end
+    end
+  end
+end
+```
+
+```ruby
+# app/services/solid_loop/middlewares/tool_name_decoder.rb
+module SolidLoop
+  module Middlewares
+    class ToolNameDecoder
+      def initialize(app) = @app = app
+
+      def call(env)
+        decode_normalized_data!(env)
+        @app.call(env)
+      end
+
+      private
+
+      def decode(name) = name.to_s.gsub("__", "/")
+
+      def decode_normalized_data!(env)
+        return unless env.normalized_data&.dig(:tool_calls)
+        env.normalized_data[:tool_calls].each do |tc|
+          next unless tc.dig("function", "name")
+          tc["function"]["name"] = decode(tc["function"]["name"])
+        end
+      end
+    end
+  end
+end
+```
+
+```ruby
+# config/initializers/solid_loop.rb
+SolidLoop.configure do |config|
+  config.llm_middlewares.insert_before(SolidLoop::Middlewares::NetworkCalling,
+                                       SolidLoop::Middlewares::ToolNameEncoder)
+  config.llm_middlewares.insert_after(SolidLoop::Middlewares::NetworkCalling,
+                                       SolidLoop::Middlewares::ToolNameDecoder)
+end
+```
+
+**The takeaway.** Provider-specific constraints are a moving target. The middleware pipeline lets you adapt to them in your application code, without forking the gem, without modifying the MCP server, and without leaking provider quirks into your agent logic. The fix took under an hour before a live demo.
+
+---
+
+### General pattern: symmetric encoder/decoder around `NetworkCalling`
+
+Any transformation that must be invisible to the LLM provider but transparent to the rest of the system follows this shape:
+
+```
+insert_before(NetworkCalling) → encode / normalize / adapt
+insert_after(NetworkCalling)  → decode / restore / revert
+```
+
+Examples where this applies:
+- Tool name character restrictions (shown above)
+- Payload size limits: compress large tool results before sending, decompress in response phase
+- Provider-specific authentication headers injected per-request
+- Request signing for self-hosted models behind an API gateway

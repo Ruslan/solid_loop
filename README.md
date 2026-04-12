@@ -9,7 +9,7 @@ Each agent turn (LLM call or tool execution) is a discrete background job. State
 Add to your Gemfile:
 
 ```ruby
-gem "solid_loop", github: "ruslan/solid_loop"
+gem "solid_loop", github: "ruslan/solid_loop", tag: "v0.0.1"
 ```
 
 Then run:

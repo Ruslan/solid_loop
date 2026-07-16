@@ -1,0 +1,21 @@
+<% return unless pagination && (pagination[:prev_page] || pagination[:next_page] || pagination[:total_pages] > 1) %>
+
+<div class="sl-pagination">
+  <div class="sl-pagination__info">
+    Page <%= pagination[:current_page] %>
+    <% if pagination[:total_pages].positive? %>
+      of <%= pagination[:total_pages] %>
+    <% end %>
+    (<%= pagination[:total_count] %> total)
+  </div>
+
+  <div class="sl-pagination__links">
+    <% if pagination[:prev_page] %>
+      <%= link_to "Previous", url_for(request.query_parameters.merge(page: pagination[:prev_page])), class: "sl-btn sl-btn--small" %>
+    <% end %>
+
+    <% if pagination[:next_page] %>
+      <%= link_to "Next", url_for(request.query_parameters.merge(page: pagination[:next_page])), class: "sl-btn sl-btn--small" %>
+    <% end %>
+  </div>
+</div>

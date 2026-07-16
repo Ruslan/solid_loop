@@ -1,0 +1,47 @@
+<div class="sl-card">
+  <%= form_with url: events_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Loop ID:</span>
+      <%= f.text_field :loop_id, value: params[:loop_id], class: "sl-btn sl-btn--small", style: "width: 80px;", placeholder: "ID" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Name:</span>
+      <%= f.text_field :name, value: params[:name], class: "sl-btn sl-btn--small", placeholder: "mcp_tool_call" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Type:</span>
+      <%= f.text_field :eventable_type, value: params[:eventable_type], class: "sl-btn sl-btn--small", placeholder: "SolidLoop::ToolCall" %>
+    </div>
+    <%= f.submit "Filter", class: "sl-btn sl-btn--small sl-btn--primary", style: "margin-left: 12px;" %>
+    <% if params[:loop_id].present? || params[:name].present? || params[:eventable_type].present? %>
+      <%= link_to "Clear Filters", events_path, class: "sl-btn sl-btn--small", style: "margin-left: 12px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Type</th>
+      <th class="sl-table__th">Loop ID</th>
+      <th class="sl-table__th">Created At</th>
+      <th class="sl-table__th">Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @events.each do |event| %>
+      <tr>
+        <td class="sl-table__td"><%= event.id %></td>
+        <td class="sl-table__td"><span class="sl-badge sl-badge--processing"><%= event.name %></span></td>
+        <td class="sl-table__td"><%= link_to event.loop_id, loop_path(event.loop_id) if event.loop_id %></td>
+        <td class="sl-table__td"><%= event.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+        <td class="sl-table__td">
+          <%= link_to "View", event_path(event), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

@@ -1,4 +1,4 @@
-class SolidLoopInit < ActiveRecord::Migration[8.1]
+class SolidLoopInit < ActiveRecord::Migration[7.1]
   def change
     create_table :solid_loop_loops do |t|
       t.references :subject, polymorphic: true
@@ -6,8 +6,11 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
       t.string :title
       t.string :agent_class_name
       t.string :status, default: "init", null: false
+      t.boolean :observe_enabled, default: false, null: false
+      t.datetime :frozen_at
 
       t.jsonb :state, default: {}, null: false
+      t.jsonb :metadata, default: {}, null: false
 
       t.integer :step_count, default: 0, null: false
       t.integer :tokens_prompt, default: 0, null: false
@@ -33,12 +36,13 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
 
       t.string :mcp_name, null: false
       t.string :session_id, null: false
+      t.string :transport_kind, default: "http", null: false
 
       t.jsonb :metadata, default: {}, null: false
 
       t.timestamps
     end
-    add_index :solid_loop_mcp_sessions, [:loop_id, :mcp_name], unique: true
+    add_index :solid_loop_mcp_sessions, [ :loop_id, :mcp_name ], unique: true
 
     create_table :solid_loop_mcp_tools do |t|
       t.references :mcp_session, null: false, foreign_key: { to_table: :solid_loop_mcp_sessions }
@@ -49,7 +53,7 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
 
       t.timestamps
     end
-    add_index :solid_loop_mcp_tools, [:mcp_session_id, :name], unique: true
+    add_index :solid_loop_mcp_tools, [ :mcp_session_id, :name ], unique: true
 
     create_table :solid_loop_messages do |t|
       t.references :loop, null: false, foreign_key: { to_table: :solid_loop_loops }
@@ -83,7 +87,7 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
     end
     add_index :solid_loop_messages, :tool_call_id
     add_index :solid_loop_messages, :role
-    add_index :solid_loop_messages, [:loop_id, :is_hidden]
+    add_index :solid_loop_messages, [ :loop_id, :is_hidden ]
 
     create_table :solid_loop_tool_calls do |t|
       t.references :message, null: false, foreign_key: { to_table: :solid_loop_messages }
@@ -103,7 +107,7 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
 
       t.timestamps
     end
-    add_index :solid_loop_tool_calls, [:message_id, :tool_call_id], unique: true
+    add_index :solid_loop_tool_calls, [ :message_id, :tool_call_id ], unique: true
     add_index :solid_loop_tool_calls, :metadata, using: :gin, opclass: :jsonb_path_ops
 
     create_table :solid_loop_events do |t|
@@ -116,8 +120,10 @@ class SolidLoopInit < ActiveRecord::Migration[8.1]
       t.string :tool_call_id
       t.string :url
 
-      t.jsonb :request_data, default: {}, null: false
-      t.jsonb :response_data, default: {}, null: false
+      # Nullable on purpose: a planned wire-log storage change will stop
+      # persisting these payloads inline.
+      t.jsonb :request_data, default: {}
+      t.jsonb :response_data, default: {}
       t.jsonb :headers, default: {}, null: false
 
       t.float :duration, default: 0.0, null: false

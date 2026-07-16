@@ -1,0 +1,75 @@
+<div id="sl-message-<%= message.id %>" class="sl-card sl-message sl-message--<%= message.role %>">
+  <div class="sl-message__header">
+    <strong class="sl-message__role">
+      <%= message.role %>
+    </strong>
+    <% model_name = message.metadata&.dig("model") %>
+    <% if model_name.present? %>
+      <span class="sl-badge sl-badge--pending" title="Model that served this turn" style="margin-left: 6px; font-weight: normal;">
+        <%= model_name %>
+      </span>
+    <% end %>
+    <span class="sl-message__time">
+      <%= message.created_at.strftime("%H:%M:%S") %>
+    </span>
+  </div>
+
+  <div class="sl-json">
+    <% if message.content.present? %>
+      <%= message.content %>
+    <% end %>
+
+    <% if message.tool_calls_raw.present? || message.tool_calls.any? %>
+      <div class="sl-message__tools">
+        <strong>Tools:</strong>
+        <div class="sl-mt-10">
+          <% (message.tool_calls.any? ? message.tool_calls : message.tool_calls_raw).each do |tc| %>
+            <% 
+               name = tc.is_a?(SolidLoop::ToolCall) ? tc.function_name : tc.dig("function", "name")
+               tc_id = tc.is_a?(SolidLoop::ToolCall) ? tc.id : nil
+            %>
+            <div class="sl-badge <%= tc.is_a?(SolidLoop::ToolCall) && tc.is_success ? 'sl-badge--success' : 'sl-badge--pending' %>" style="margin-bottom: 5px;">
+              <% if tc_id %>
+                <%= link_to name, tool_call_path(tc_id), style: "color: inherit; text-decoration: none;" %>
+              <% else %>
+                <%= name %>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <% if message.reasoning_content.present? %>
+      <div class="sl-message__reasoning">
+        <em>Thinking:</em>
+        <pre class="sl-pre-wrap"><%= message.reasoning_content %></pre>
+      </div>
+    <% end %>
+
+    <div class="sl-message__footer">
+      <div class="sl-message__footer-item">
+        Tokens: <span class="sl-message__footer-value">P<%= message.tokens_prompt %>+C<%= message.tokens_completion %></span>
+        <% if message.tokens_prompt_cached > 0 %>
+          <span style="color: var(--sl-success); font-size: 0.9em; margin-left: 4px;">(cached <%= message.tokens_prompt_cached %>)</span>
+        <% end %>
+      </div>
+      <div class="sl-message__footer-item">
+        Cost: <span class="sl-message__footer-value"><%= sl_money(message.cost) %></span>
+      </div>
+      <% if message.tps > 0 %>
+        <div class="sl-message__footer-item">
+          TPS: <span class="sl-message__footer-value"><%= message.tps %></span>
+        </div>
+      <% end %>
+      <% if message.ttft > 0 %>
+        <div class="sl-message__footer-item">
+          TTFT: <span class="sl-message__footer-value"><%= number_with_precision(message.ttft, precision: 2) %>s</span>
+        </div>
+      <% end %>
+      <div class="sl-message__footer-item" style="margin-left: auto;">
+        <%= link_to "Details", message_path(message), class: "sl-btn sl-btn--small" %>
+      </div>
+    </div>
+  </div>
+</div>

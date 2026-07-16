@@ -10,7 +10,6 @@ module SolidLoop
         build_payload(env)
 
         env.triggering_message&.update!(status: "processing")
-        env.loop.update!(status: "running")
 
         @app.call(env)
       end
@@ -22,7 +21,20 @@ module SolidLoop
         env.triggering_message = nil
         env.messages_text_for_token_estimation = ""
 
-        all_messages = env.loop.messages.where(is_hidden: false).order(:id).includes(:tool_calls)
+        # Turn boundary: the previous turn's tool results are all written and no
+        # half-open batch exists yet, so this is the one safe point to fold any
+        # user-enqueued steering messages into the conversation. Materialization
+        # un-hides them (so they appear below) and marks them delivered (so a turn
+        # retry never re-delivers). It must precede the assembly query so the
+        # newly un-hidden rows are included in THIS turn.
+        env.loop.drain_pending_steering!
+
+        # Order by COALESCE(conversation_order, id): ordinary messages (NULL) keep
+        # id order; a DELIVERED steering message uses its delivery-time
+        # conversation_order so it sorts after any tool batch it was enqueued amid,
+        # preserving the assistant(tool_calls) -> tool results pairing invariant.
+        all_messages = env.loop.messages.where(is_hidden: false)
+          .order(Arel.sql("COALESCE(conversation_order, id)")).includes(:tool_calls)
 
         # Build tool_call_id -> function_name lookup for tool response messages
         tool_call_name_index = all_messages
@@ -66,8 +78,7 @@ module SolidLoop
       end
 
       def build_payload(env)
-        tools = (env.agent.tools || []).map { |t| t.to_s.constantize.to_tool_spec }
-        tools += env.loop.mcp_tools.ordered.map(&:to_tool_spec)
+        tools = env.loop.mcp_tools.ordered.map(&:to_tool_spec)
 
         env.payload = {
           model: env.model_config[:model],

@@ -1,0 +1,76 @@
+<div class="sl-page-header">
+  <div>
+    <h1 class="sl-page-header__title">Event #<%= @event.id %></h1>
+    <p class="sl-page-header__meta">
+      Name: <span class="sl-badge sl-badge--processing"><%= @event.name %></span>
+      <% if @event.eventable_type.present? %>
+        | Eventable: <strong><%= @event.eventable_type.demodulize %></strong>
+      <% end %>
+    </p>
+  </div>
+  <div class="sl-page-header__actions">
+    <%= link_to "Back to Loop", loop_path(@event.loop_id), class: "sl-btn" if @event.loop_id %>
+    <% if @event.eventable.is_a?(SolidLoop::ToolCall) && @event.eventable.mcp_session_id %>
+      <%= link_to "Replay in Inspector", inspector_mcp_session_path(@event.eventable.mcp_session_id, replay_tool_call_id: @event.eventable.id), class: "sl-btn sl-btn--primary" %>
+    <% end %>
+  </div>
+</div>
+
+<div class="sl-layout-split">
+  <div class="sl-layout-split__main">
+    <div class="sl-card">
+      <h3>Request Data</h3>
+      <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@event.request_data || {}) rescue @event.request_data %></div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Response Data</h3>
+      <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@event.response_data || {}) rescue @event.response_data %></div>
+    </div>
+
+    <% if @event.log.present? %>
+      <div class="sl-card">
+        <h3>Log</h3>
+        <div class="sl-json sl-pre-wrap sl-mt-10"><%= @event.log %></div>
+      </div>
+    <% end %>
+  </div>
+
+  <div class="sl-layout-split__sidebar">
+    <div class="sl-card">
+      <h3>Relations</h3>
+      <div class="sl-mt-10" style="display: flex; flex-direction: column; gap: 8px;">
+        <%= link_to "Loop Details", loop_path(@event.loop_id), class: "sl-btn sl-btn--small" if @event.loop_id %>
+        <%= link_to "Message", message_path(@event.message_id), class: "sl-btn sl-btn--small" if @event.message_id %>
+        <% if @event.eventable.is_a?(SolidLoop::ToolCall) %>
+          <%= link_to "Tool Call", tool_call_path(@event.eventable), class: "sl-btn sl-btn--small" %>
+          <% if @event.eventable.mcp_session_id %>
+            <%= link_to "MCP Session", mcp_session_path(@event.eventable.mcp_session_id), class: "sl-btn sl-btn--small" %>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Metadata</h3>
+      <div class="sl-mt-10">
+        <div class="sl-message__footer-item">
+          Created: <span class="sl-message__footer-value"><%= @event.created_at.strftime("%Y-%m-%d %H:%M:%S") %></span>
+        </div>
+        <div class="sl-message__footer-item">
+          Duration: <span class="sl-message__footer-value"><%= number_with_precision(@event.duration, precision: 3) %>s</span>
+        </div>
+        <% if @event.http_method.present? %>
+          <div class="sl-message__footer-item">
+            HTTP: <span class="sl-message__footer-value"><%= @event.http_method %></span>
+          </div>
+        <% end %>
+        <% if @event.url.present? %>
+          <div class="sl-message__footer-item">
+            URL: <span class="sl-message__footer-value"><%= @event.url %></span>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  </div>
+</div>

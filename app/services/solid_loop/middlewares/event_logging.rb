@@ -46,28 +46,54 @@ module SolidLoop
 
         eventable = env.assistant_message || env.triggering_message || env.loop
 
-        detailed_log = env.log_buffer.string.gsub(/Authorization: .*?$/i, "Authorization: [REDACTED]")
+        detailed_log = env.log_buffer.string
         detailed_log += "--- Stream/Raw Data ---\n#{env.debug_output.string}\n"
+        detailed_log = redact_credentials(detailed_log)
 
-        response_data = if env.agent.streaming?
-          env.aggregator&.result || {}
-        else
-          begin
-            env.response ? JSON.parse(env.response.body) : {}
-          rescue => _
-            { error: "Failed to parse body" }
+        # $! surfaces a connection/timeout error that is still propagating up to
+        # ErrorHandling (which sets env.exception only afterwards), so the Event
+        # captures the raw transport failure too — not just LLM HTTP errors.
+        raised = env.exception || $!
+        error_message = raised&.message
+        error_message = "#{raised.class}: #{error_message}" if raised && !env.exception
+        error_message = redact_credentials(error_message) if error_message
+
+        response_data =
+          if env.error_status
+            # Failing (non-2xx) response: persist the provider's status, headers
+            # and (redacted) body so the failure is debuggable in the admin.
+            # This is the wire-log gap for LLM HTTP errors — mirrors what the MCP
+            # path records for its request/response envelopes.
+            {
+              http_status: env.error_status,
+              response_headers: env.error_headers || {},
+              response_body: redact_credentials(env.error_body.to_s)
+            }
+          elsif env.agent.streaming?
+            env.aggregator&.result || {}
+          else
+            begin
+              env.response ? JSON.parse(env.response.body) : {}
+            rescue => _
+              { error: "Failed to parse body" }
+            end
           end
-        end
 
         env.event.assign_attributes(
           eventable: eventable,
           message_id: eventable.is_a?(SolidLoop::Message) ? eventable.id : env.event.message_id,
-          url: env.request_url || env.event.url,
-          response_data: response_data.merge(error: env.exception&.message).compact,
+          url: redact_credentials(env.request_url || env.event.url),
+          response_data: response_data.merge(error: error_message).compact,
           log: detailed_log,
           duration: env.duration || (Time.current - env.request_started_at).to_f
         )
         env.event.save!
+      end
+
+      def redact_credentials(value)
+        value.to_s
+          .gsub(/(Authorization|x-api-key|api-key):[^\r\n]*/i, "\\1: [REDACTED]")
+          .gsub(/([?&](?:key|api_key|api-key)=)[^&\s]*/i, "\\1[REDACTED]")
       end
     end
   end

@@ -11,7 +11,15 @@ module SolidLoop
         @reasoning_strategies = Array(reasoning_strategies)
         @model_name = model_name
         @fallback_messages_text = fallback_messages_text
-        @read_timeout = read_timeout || SolidLoop::LlmCompletionJob::READ_TIMEOUT
+        # Single coherent read-timeout source: when no explicit
+        # read_timeout is passed, fall back to the SAME `default_read_timeout` the
+        # lease is derived from — NOT the unrelated LlmCompletionJob::READ_TIMEOUT
+        # constant. Previously a configured `default_read_timeout = 60` yielded a
+        # 60s-derived lease but a 600s Faraday timeout, so a healthy turn could run
+        # ~600s while its lease assumed ~60s (invariant lease > client timeout
+        # broken). Reading the config here keeps the derived lease and the actual
+        # HTTP timeout coherent.
+        @read_timeout = read_timeout || SolidLoop.config.default_read_timeout
         @cancellation_check = cancellation_check
 
         # Use provided dialect or default to OpenAI
@@ -34,9 +42,7 @@ module SolidLoop
         url = build_url
 
         headers = { "Content-Type" => "application/json" }
-        unless @dialect.is_a?(SolidLoop::Dialects::Gemini)
-          headers["Authorization"] = "Bearer #{@api_token}" if @api_token.present?
-        end
+        headers.merge!(@dialect.auth_headers(@api_token))
 
         wire_logger = Logger.new(@log_buffer)
         wire_logger.formatter = proc { |_severity, _datetime, _progname, msg| "#{msg}\n" }
@@ -50,7 +56,7 @@ module SolidLoop
 
         caller_thread = Thread.current
         stop_watchdog = false
-        watchdog = build_watchdog(caller_thread, stop_flag: -> { stop_watchdog })
+        _watchdog = build_watchdog(caller_thread, stop_flag: -> { stop_watchdog })
 
         begin
           @response = conn.post do |req|
@@ -74,11 +80,12 @@ module SolidLoop
         Rails.logger.info "LLM Request Finished (Duration: #{duration.round(2)}s)"
 
         # Final aggregation result
-        raw_data = if @streaming && @aggregator.result.present?
-                     @aggregator.result
-                   else
-                     JSON.parse(@response.body) rescue {}
-                   end
+        raw_data =
+          if @streaming && @aggregator.result.present?
+            @aggregator.result
+          else
+            JSON.parse(@response.body) rescue {}
+          end
 
         # DIALECT IS THE BOSS OF NORMALIZATION
         # We pass fallback strings for token estimation if provider is silent

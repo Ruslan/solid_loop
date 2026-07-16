@@ -1,0 +1,83 @@
+<div class="sl-page-header">
+  <h2>Loops</h2>
+</div>
+
+<div class="sl-card">
+  <%= form_with url: loops_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Status:</span>
+      <%= f.select :status, 
+          options_for_select([["All Statuses", ""]] + SolidLoop::Loop.statuses.keys.map { |s| [s.upcase, s] }, params[:status]), 
+          {}, 
+          class: "sl-btn sl-btn--small", 
+          onchange: "this.form.submit()" %>
+    </div>
+    
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Agent:</span>
+      <%= f.select :agent_class_name, 
+          options_for_select([["All Agents", ""]] + SolidLoop::Loop.distinct.pluck(:agent_class_name).compact, params[:agent_class_name]), 
+          {}, 
+          class: "sl-btn sl-btn--small", 
+          onchange: "this.form.submit()" %>
+    </div>
+
+    <% if params[:status].present? || params[:agent_class_name].present? %>
+      <%= link_to "Clear Filters", loops_path, class: "sl-btn sl-btn--small", style: "margin-left: 20px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Agent</th>
+      <th class="sl-table__th">Status</th>
+      <th class="sl-table__th">Cost</th>
+      <th class="sl-table__th">Steps</th>
+      <th class="sl-table__th">Created At</th>
+      <th class="sl-table__th"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @loops.each do |loop| %>
+      <tr>
+        <td class="sl-table__td"><%= loop.id %></td>
+        <td class="sl-table__td">
+          <strong><%= loop.agent_class_name %></strong>
+          <% if loop.subject_type.present? || loop.subject_id.present? %>
+            <div style="font-size: 0.8em; color: var(--sl-muted-text);">
+              <%= sl_subject_link(loop) %>
+            </div>
+          <% end %>
+        </td>
+        <td class="sl-table__td">
+          <span class="sl-badge sl-badge--<%= loop.status %>"><%= loop.status.upcase %></span>
+          <% if (kind = sl_failure_kind(loop)) %>
+            <span class="sl-badge sl-badge--<%= kind == :infra ? 'frozen' : 'error' %>"
+                  title="<%= sl_failure_reason(loop) %>">
+              <%= kind == :infra ? "INFRA" : "AGENT" %>
+            </span>
+          <% end %>
+          <% if loop.admin_frozen? %>
+            <span class="sl-badge sl-badge--frozen">FROZEN</span>
+          <% end %>
+          <% if loop.status == "failed" && (reason = sl_failure_reason(loop)) %>
+            <div style="font-size: 0.8em; color: var(--sl-muted-text); margin-top: 4px;" title="<%= reason %>">
+              <%= reason %>
+            </div>
+          <% end %>
+        </td>
+        <td class="sl-table__td"><%= sl_money(loop.cost) %></td>
+        <td class="sl-table__td"><%= loop.step_count %></td>
+        <td class="sl-table__td"><%= loop.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+        <td class="sl-table__td" style="text-align: right;">
+          <%= link_to "View", loop_path(loop), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

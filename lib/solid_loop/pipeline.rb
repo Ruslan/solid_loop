@@ -27,7 +27,8 @@ module SolidLoop
           instance = middleware_class.new(next_runner)
 
           # We check loop_active? at every jump to short-circuit if the UI cancelled the loop
-          return unless env.loop_active?
+          active = env.respond_to?(:loop_active_fresh?) ? env.loop_active_fresh? : env.loop_active?
+          return unless active
 
           instance.call(env)
         end

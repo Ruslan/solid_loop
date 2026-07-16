@@ -1,0 +1,44 @@
+<div class="sl-card">
+  <%= form_with url: mcp_tools_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Name:</span>
+      <%= f.text_field :name, value: params[:name], class: "sl-btn sl-btn--small", placeholder: "list_files" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Session:</span>
+      <%= f.text_field :mcp_session_id, value: params[:mcp_session_id], class: "sl-btn sl-btn--small", style: "width: 80px;", placeholder: "ID" %>
+    </div>
+    <%= f.submit "Filter", class: "sl-btn sl-btn--small sl-btn--primary", style: "margin-left: 12px;" %>
+    <% if params[:name].present? || params[:mcp_session_id].present? %>
+      <%= link_to "Clear Filters", mcp_tools_path, class: "sl-btn sl-btn--small", style: "margin-left: 12px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Name</th>
+      <th class="sl-table__th">Session</th>
+      <th class="sl-table__th">Created At</th>
+      <th class="sl-table__th"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @mcp_tools.each do |tool| %>
+      <tr>
+        <td class="sl-table__td"><%= tool.id %></td>
+        <td class="sl-table__td"><%= tool.name %></td>
+        <td class="sl-table__td"><%= link_to tool.mcp_session_id, mcp_session_path(tool.mcp_session_id) if tool.mcp_session_id %></td>
+        <td class="sl-table__td"><%= tool.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+        <td class="sl-table__td" style="text-align: right; white-space: nowrap;">
+          <%= link_to "Inspector", inspector_mcp_session_path(tool.mcp_session_id, tool_name: tool.name), class: "sl-btn sl-btn--small sl-btn--primary" %>
+          <%= link_to "View", mcp_tool_path(tool), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

@@ -7,6 +7,10 @@ module SolidLoop
         base_url.to_s.gsub(/\/+$/, "") + "/v1beta/models"
       end
 
+      def auth_headers(_api_token)
+        {}  # Gemini uses ?key= query param, not a header
+      end
+
       def render_payload(payload)
         gemini_payload = {
           contents: payload[:messages].map { |m| map_message(m) },
@@ -36,7 +40,7 @@ module SolidLoop
         candidate = data.dig("candidates", 0) || {}
         content_obj = candidate.dig("content") || {}
         parts = content_obj.dig("parts") || []
-        
+
         text_part = parts.find { |p| p["text"].present? }
         thought_part = parts.find { |p| p["thought"].present? }
         tool_calls_part = parts.select { |p| p["functionCall"].present? }
@@ -51,19 +55,20 @@ module SolidLoop
 
       def normalize_response(data, fallback_text: "", fallback_messages_text: "")
         res = extract_message_data(data)
-        
-        usage_data = if data["usageMetadata"].is_a?(Hash)
-                       SolidLoop::LlmUsageParser::Gemini.call(data["usageMetadata"])
-                     else
-                       SolidLoop::LlmUsageParser.estimate(fallback_text, fallback_messages_text)
-                     end
+
+        usage_data =
+          if data["usageMetadata"].is_a?(Hash)
+            SolidLoop::LlmUsageParser::Gemini.call(data["usageMetadata"])
+          else
+            SolidLoop::LlmUsageParser.estimate(fallback_text, fallback_messages_text)
+          end
 
         {
           content: res[:content],
           reasoning: res[:reasoning],
           tool_calls: res[:tool_calls],
           usage: usage_data,
-          metadata: res[:metadata]
+          metadata: res[:metadata].merge({ "model" => data["modelVersion"].presence }.compact)
         }
       end
 
@@ -78,7 +83,12 @@ module SolidLoop
         end
 
         parts = []
-        parts << { thought: m[:_sl_reasoning] } if m[:_sl_reasoning].present?
+        thought = m[:thought] || m[:_sl_reasoning]
+        if thought.present?
+          thought_part = { thought: thought }
+          thought_part[:thoughtSignature] = m[:thought_signature] if m[:thought_signature].present?
+          parts << thought_part
+        end
         parts << { text: m[:content] } if m[:content].present?
 
         if m[:tool_calls].present?

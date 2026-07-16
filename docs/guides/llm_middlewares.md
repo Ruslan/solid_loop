@@ -43,7 +43,11 @@ Instead of having one massive, monolithic `perform` method, the logic is broken 
 - Any layer can halt the chain simply by not calling `@app.call(env)` (for example, if a rate limit is hit or the loop was cancelled by the user).
 
 **Extensibility (Custom Middlewares):**
-Host applications can inject their own custom layers into this chain without modifying the core gem's source code. You can configure global LLM middlewares via the SolidLoop initializer using the `Pipeline::Builder` DSL (`insert_before`, `insert_after`, `use`, `replace`, `delete`).
+Host applications can inject their own custom layers into this chain without modifying the core gem's source code.
+
+There are two levels of customization:
+- **Global:** configure `config.llm_middlewares` in the SolidLoop initializer using the `Pipeline::Builder` DSL (`insert_before`, `insert_after`, `use`, `replace`, `delete`).
+- **Per-agent:** implement `configure_llm_middlewares(builder)` on your agent instance. This runs for each `LlmCompletionJob`, after the default stack is copied into a fresh builder and before the pipeline executes.
 
 For example, suppose you want to inject a custom `SummarizationMiddleware` that compresses older messages to save tokens before sending the payload to the LLM:
 
@@ -77,18 +81,37 @@ class SummarizationMiddleware
 end
 ```
 
-Another example is **Domain Object Rewriting**. Some legacy or local models return tool calls as raw `<tool_call>` XML tags in the text `content` rather than a standard JSON array. `SolidLoop` ships with a built-in (but disabled by default) `ToolCallXmlParser` middleware that runs on the response phase after `ResponseParsing`. It reads the newly created `env.assistant_message`, parses the XML out of the text, and creates the `tool_calls` records in the database.
+Another example is **Domain Object Rewriting**. Some legacy or local models return tool calls as raw `<tool_call>` XML tags in the text `content` rather than a standard JSON array. `SolidLoop` ships with a built-in (but disabled by default) `ToolCallXmlParser` middleware.
 
-To enable it, simply insert it right before the core parser in your initializer:
+It should be inserted **before** `ResponseParsing` in the builder. That way it wraps `ResponseParsing`, lets the core parser create the assistant message first, and then runs on the response path to inspect `env.assistant_message`, extract XML tool calls, and create the `tool_calls` records in the database.
+
+If a specific agent always needs this legacy behavior, prefer the per-agent hook:
+
 ```ruby
-# config/initializers/solid_loop.rb
-Rails.application.config.to_prepare do
-  SolidLoop.configure do |config|
-    config.llm_middlewares.insert_before(SolidLoop::Middlewares::ResponseParsing, SolidLoop::Middlewares::ToolCallXmlParser)
+# app/agents/my_agent.rb
+class MyAgent < SolidLoop::Base
+  def configure_llm_middlewares(builder)
+    builder.insert_before(
+      SolidLoop::Middlewares::ResponseParsing,
+      SolidLoop::Middlewares::ToolCallXmlParser
+    )
   end
 end
 ```
-The core `ResponseParsing` layer will never even know XML was involved, and our custom layer cleanly handles it at the database level.
+
+If every loop for an application needs the same behavior, configure it globally instead:
+
+```ruby
+# config/initializers/solid_loop.rb
+SolidLoop.configure do |config|
+  config.llm_middlewares.insert_before(
+    SolidLoop::Middlewares::ResponseParsing,
+    SolidLoop::Middlewares::ToolCallXmlParser
+  )
+end
+```
+
+The core `ResponseParsing` layer never needs to know XML was involved, and the legacy compatibility stays isolated to a dedicated middleware.
 
 ---
 
@@ -145,18 +168,18 @@ When `LlmCompletionJob` is executed, the following layers run in strict order by
 
 ### Recipe: Provider Payload Transformation (MCP tool names with `/`)
 
-**The problem.** MCP tools are named with `/` by protocol convention: `trade/submit_order`, `market/get_prices`. OpenAI rejects these with a 400 error — it validates function names against `^[a-zA-Z0-9_-]+$`. The MCP server can't be changed. The gem can't be patched before a demo.
+**The problem.** MCP tools are named with `/` by protocol convention: `files/write_file`, `search/get_results`. OpenAI rejects these with a 400 error — it validates function names against `^[a-zA-Z0-9_-]+$`. The MCP server can't be changed, and forking the gem to patch it is not an option.
 
 **The solution.** Two middlewares in a symmetric pair: one encodes before the request, one decodes after.
 
 ```
-[payload: trade/submit_order]
+[payload: files/write_file]
         ↓
-  ToolNameEncoder   →  trade__submit_order   (insert_before NetworkCalling)
+  ToolNameEncoder   →  files__write_file   (insert_before NetworkCalling)
         ↓
   NetworkCalling    →  OpenAI sees a valid name
         ↓
-  ToolNameDecoder   →  trade/submit_order    (insert_after NetworkCalling)
+  ToolNameDecoder   →  files/write_file    (insert_after NetworkCalling)
         ↓
   ResponseParsing   →  original name saved to DB, MCP routing works correctly
 ```
@@ -251,7 +274,7 @@ SolidLoop.configure do |config|
 end
 ```
 
-**The takeaway.** Provider-specific constraints are a moving target. The middleware pipeline lets you adapt to them in your application code, without forking the gem, without modifying the MCP server, and without leaking provider quirks into your agent logic. The fix took under an hour before a live demo.
+**The takeaway.** Provider-specific constraints are a moving target. The middleware pipeline lets you adapt to them in your application code, without forking the gem, without modifying the MCP server, and without leaking provider quirks into your agent logic. The fix is a small, self-contained middleware pair.
 
 ---
 

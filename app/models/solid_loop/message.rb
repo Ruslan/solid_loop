@@ -1,8 +1,8 @@
 module SolidLoop
   class Message < ApplicationRecord
-    belongs_to :loop
-    has_many :tool_calls, class_name: "SolidLoop::ToolCall", dependent: :destroy
-    has_many :events, as: :eventable, class_name: "SolidLoop::Event", dependent: :destroy
+    belongs_to :loop, inverse_of: :messages
+    has_many :tool_calls, class_name: "SolidLoop::ToolCall", dependent: :destroy, inverse_of: :message
+    has_many :events, as: :eventable, class_name: "SolidLoop::Event", dependent: :destroy, inverse_of: :eventable
     enum :status, {
       pending: "pending",
       processing: "processing",

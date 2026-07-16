@@ -1,0 +1,184 @@
+<div class="sl-page-header">
+  <h2>Dashboard</h2>
+  <div class="sl-page-header__actions">
+    <div class="sl-period-toggle">
+      <%= link_to "Hour", dashboard_path(period: :hour),
+          class: "sl-btn sl-btn--small #{'sl-btn--primary' if @period == 'hour'}" %>
+      <%= link_to "Day",  dashboard_path(period: :day),
+          class: "sl-btn sl-btn--small #{'sl-btn--primary' if @period == 'day'}" %>
+      <%= link_to "Week", dashboard_path(period: :week),
+          class: "sl-btn sl-btn--small #{'sl-btn--primary' if @period == 'week'}" %>
+    </div>
+    <button class="sl-btn sl-btn--small sl-poll-toggle">▶ Live</button>
+  </div>
+</div>
+
+<div class="sl-grid-row">
+  <div class="sl-card sl-stat-card">
+    <div class="sl-stat-card__label">LLM Calls</div>
+    <div id="stat-llm-calls" class="sl-stat-card__value">-</div>
+  </div>
+  <div class="sl-card sl-stat-card">
+    <div class="sl-stat-card__label">Tool Calls</div>
+    <div id="stat-tool-calls" class="sl-stat-card__value">-</div>
+  </div>
+  <div class="sl-card sl-stat-card">
+    <div class="sl-stat-card__label">Cost</div>
+    <div id="stat-cost" class="sl-stat-card__value sl-stat-card__value--accent">-</div>
+  </div>
+  <div class="sl-card sl-stat-card">
+    <div class="sl-stat-card__label">Failed Loops</div>
+    <div id="stat-failed" class="sl-stat-card__value sl-stat-card__value--error">-</div>
+    <div id="stat-failed-split" class="sl-stat-card__label" style="text-transform: none;">-</div>
+  </div>
+</div>
+
+<div class="sl-card">
+  <h3>Cost ($)</h3>
+  <div id="chart-cost" class="sl-chart-container"></div>
+</div>
+
+<div class="sl-grid-row">
+  <div class="sl-card sl-stat-card">
+    <h3>LLM Calls</h3>
+    <div id="chart-llm-calls" class="sl-chart-container"></div>
+  </div>
+  <div class="sl-card sl-stat-card">
+    <h3>Tool Calls</h3>
+    <div id="chart-tool-calls" class="sl-chart-container"></div>
+  </div>
+</div>
+
+<div class="sl-grid-row">
+  <div class="sl-card sl-stat-card">
+    <h3>Tokens</h3>
+    <div id="chart-tokens" class="sl-chart-container"></div>
+  </div>
+  <div class="sl-card sl-stat-card">
+    <h3>Top Agents by Cost</h3>
+    <div id="chart-top-agents" class="sl-chart-container"></div>
+  </div>
+</div>
+
+<script>
+  let pollTimer = null;
+  const period = "<%= @period %>";
+
+  const colors = {
+    accent: '#5288c1',
+    success: '#31b545',
+    error: '#ff6b6b',
+    text: '#f5f5f5',
+    muted: '#7f91a4'
+  };
+
+  const chartOptions = {
+    colors: [colors.accent, colors.success, colors.error],
+    library: {
+      plugins: {
+        legend: { labels: { color: colors.text } }
+      },
+      scales: {
+        x: { ticks: { color: colors.muted }, grid: { color: 'rgba(255,255,255,0.1)' } },
+        y: { ticks: { color: colors.muted }, grid: { color: 'rgba(255,255,255,0.1)' } }
+      }
+    }
+  };
+
+  // Client-side twin of the sl_money helper so the Cost KPI never reads
+  // "$0.00" for a real sub-cent run: 2 dp above a cent, more precision below.
+  function formatMoney(amount) {
+    const value = Number(amount) || 0;
+    if (value === 0) return '$0.00';
+    const abs = Math.abs(value);
+    let precision = 2;
+    if (abs < 0.1 && Math.abs(value - Number(value.toFixed(2))) > Number.EPSILON) {
+      precision = Math.min(Math.floor(-Math.log10(abs)) + 2, 8);
+    }
+    return '$' + value.toFixed(precision);
+  }
+
+  // Shared bucket formatting so bar/column charts label their time buckets the
+  // same human way the Cost time-axis line chart does, and stay chronological.
+  //
+  // The stats endpoint returns bucket data keyed by ISO timestamps
+  // (date_trunc'd to the current period). As a *categorical* axis (Column/Bar),
+  // Chartkick would render those keys verbatim and in hash order — hence the raw
+  // "2026-07-14T18:00:00.000Z" labels in an out-of-order sequence. We sort the
+  // pairs ascending by real time and replace each key with a period-appropriate
+  // human label ("3 PM" / "Jul 14" / week-of label).
+  function formatBucketLabel(date, period) {
+    if (period === 'week') {
+      // Match Chartkick's date-fns week axis: "week of MMM d".
+      const end = new Date(date);
+      end.setDate(end.getDate() + 6);
+      const opts = { month: 'short', day: 'numeric' };
+      return date.toLocaleDateString(undefined, opts) +
+             ' – ' + end.toLocaleDateString(undefined, opts);
+    }
+    if (period === 'day') {
+      return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    }
+    // hour → "3 PM"
+    return date.toLocaleTimeString(undefined, { hour: 'numeric' });
+  }
+
+  // Turn an ISO-keyed hash into chronologically sorted [humanLabel, value] pairs.
+  function bucketSeries(hash, period) {
+    return Object.keys(hash)
+      .map(function (k) { return { t: new Date(k), v: hash[k] }; })
+      .sort(function (a, b) { return a.t - b.t; })
+      .map(function (row) { return [formatBucketLabel(row.t, period), row.v]; });
+  }
+
+  // Same treatment for a Chartkick multi-series ([{name, data: {iso: v}}]).
+  function bucketMultiSeries(series, period) {
+    return series.map(function (s) {
+      return { name: s.name, data: bucketSeries(s.data, period) };
+    });
+  }
+
+  document.querySelector('.sl-poll-toggle').addEventListener('click', function () {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      this.textContent = '▶ Live';
+      this.classList.remove('sl-btn--primary');
+    } else {
+      fetchStats();
+      pollTimer = setInterval(fetchStats, 5000);
+      this.textContent = '⏸ Pause';
+      this.classList.add('sl-btn--primary');
+    }
+  });
+
+  function fetchStats() {
+    fetch(`<%= dashboard_stats_path(format: :json) %>?period=${period}`)
+      .then(r => r.json())
+      .then(data => updateCharts(data));
+  }
+
+  function updateCharts(data) {
+    document.getElementById('stat-llm-calls').textContent = data.summary.llm_calls;
+    document.getElementById('stat-tool-calls').textContent = data.summary.tool_calls;
+    document.getElementById('stat-cost').textContent = formatMoney(data.summary.cost);
+    document.getElementById('stat-failed').textContent = data.summary.failed;
+    const splitEl = document.getElementById('stat-failed-split');
+    if (data.summary.failed > 0) {
+      splitEl.textContent = `${data.summary.failed_agent} agent · ${data.summary.failed_infra} infra`;
+    } else {
+      splitEl.textContent = '';
+    }
+
+    new Chartkick.LineChart('chart-cost', data.cost, { ...chartOptions, prefix: '$' });
+    new Chartkick.ColumnChart('chart-llm-calls', bucketSeries(data.llm_calls, period), chartOptions);
+    new Chartkick.ColumnChart('chart-tool-calls', bucketSeries(data.tool_calls, period), chartOptions);
+    new Chartkick.BarChart('chart-tokens', bucketMultiSeries(data.tokens, period), chartOptions);
+    new Chartkick.BarChart('chart-top-agents', data.top_agents, { ...chartOptions, prefix: '$' });
+  }
+
+  // Initial load
+  document.addEventListener('DOMContentLoaded', () => {
+    fetchStats();
+  });
+</script>

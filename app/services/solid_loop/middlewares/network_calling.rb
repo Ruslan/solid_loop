@@ -12,11 +12,12 @@ module SolidLoop
 
         # Determine the dialect from the agent
         dialect_name = env.agent.llm_dialect_name.to_s
-        dialect = if dialect_name == "gemini"
-                    SolidLoop::Dialects::Gemini.new
-                  else
-                    SolidLoop::Dialects::OpenAi.new
-                  end
+        dialect =
+          case dialect_name
+          when "gemini"    then SolidLoop::Dialects::Gemini.new
+          when "anthropic" then SolidLoop::Dialects::Anthropic.new
+          else                  SolidLoop::Dialects::OpenAi.new
+          end
 
         adapter = adapter_class.new(
           base_url: env.model_config[:base_url],
@@ -32,11 +33,18 @@ module SolidLoop
         )
 
         if env.agent.streaming?
+          # Born hidden: a mid-stream partial is not canonical
+          # history. The ONLY path that flips it visible is the canonical LLM
+          # commit txn in ResponseParsing (status: success + is_hidden: false).
+          # Reclaim/pause/stop/error keep it hidden and mark it failed, so a
+          # retried turn never resends a partial (MessageBuilding filters
+          # is_hidden: false). Hosts opt into showing live processing shells.
           env.assistant_message = env.loop.messages.create!(
             role: "assistant",
             status: "processing",
             content: "",
-            reasoning_content: ""
+            reasoning_content: "",
+            is_hidden: true
           )
 
           adapter.on_chunk_proc = proc do |content, reasoning, tool_calls, metrics|

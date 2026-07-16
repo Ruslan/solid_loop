@@ -1,0 +1,53 @@
+<div class="sl-card">
+  <%= form_with url: mcp_inbound_sessions_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Server:</span>
+      <%= f.text_field :server_name, value: params[:server_name], class: "sl-btn sl-btn--small", placeholder: "search" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Principal:</span>
+      <%= f.text_field :principal, value: params[:principal], class: "sl-btn sl-btn--small", placeholder: "client" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Session ID:</span>
+      <%= f.text_field :session_id, value: params[:session_id], class: "sl-btn sl-btn--small", placeholder: "session-..." %>
+    </div>
+    <%= f.submit "Filter", class: "sl-btn sl-btn--small sl-btn--primary", style: "margin-left: 12px;" %>
+    <% if params[:server_name].present? || params[:principal].present? || params[:session_id].present? %>
+      <%= link_to "Clear Filters", mcp_inbound_sessions_path, class: "sl-btn sl-btn--small", style: "margin-left: 12px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Server</th>
+      <th class="sl-table__th">Principal</th>
+      <th class="sl-table__th">Session ID</th>
+      <th class="sl-table__th">Status</th>
+      <th class="sl-table__th">Last Used</th>
+      <th class="sl-table__th"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @mcp_inbound_sessions.each do |session| %>
+      <tr>
+        <td class="sl-table__td"><%= session.id %></td>
+        <td class="sl-table__td"><%= session.server_name %></td>
+        <td class="sl-table__td"><%= session.principal.presence || "-" %></td>
+        <td class="sl-table__td"><%= session.session_id %></td>
+        <td class="sl-table__td">
+          <span class="sl-badge sl-badge--<%= session.terminated? ? 'error' : 'success' %>"><%= session.terminated? ? 'TERMINATED' : 'ACTIVE' %></span>
+        </td>
+        <td class="sl-table__td"><%= session.last_used_at&.strftime("%Y-%m-%d %H:%M:%S") || "-" %></td>
+        <td class="sl-table__td" style="text-align: right; white-space: nowrap;">
+          <%= link_to "View", mcp_inbound_session_path(session), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

@@ -7,6 +7,7 @@ module SolidLoop
 
       GRACEFUL_ERRORS = [
         SolidLoop::CancellationError,
+        SolidLoop::LimitExceededError,
         SolidLoop::McpError,
         Faraday::Error,
         JSON::ParserError
@@ -35,33 +36,65 @@ module SolidLoop
         Rails.logger.error "ERROR IN MIDDLEWARE CHAIN: #{error_msg}\n#{e.backtrace.take(10).join("\n")}"
 
         if e.is_a?(SolidLoop::CancellationError)
+          # Deliberately NOT token-fenced: cancellation fires precisely when
+          # this generation lost the token (pause/stop), and it only finalizes
+          # the messages this attempt itself created/owns.
           Rails.logger.info "Stream cancelled: #{e.message}"
           env.triggering_message&.update!(status: "success")
 
           if env.assistant_message
-            env.assistant_message.update!(status: "success")
+            # Born-hidden shell protocol: a cancelled/force-stopped partial is
+            # NOT a canonical turn — mark it failed + keep it hidden (partial
+            # content preserved for audit), never `success`. MessageBuilding's
+            # `is_hidden: false` filter then excludes it from a retried turn's
+            # payload, so we never resend a partial as history.
+            env.assistant_message.update!(status: "failed", is_hidden: true)
             env.assistant_message.broadcast_update
           end
           return
         end
 
+        if e.is_a?(SolidLoop::LimitExceededError)
+          Rails.logger.info "Limit exceeded: #{e.message}"
+          env.loop.transition_status(
+            from: :running,
+            to: :paused,
+            expected_execution_token: env.execution_token,
+            error_message: error_msg,
+            execution_token: nil,
+            lease_expires_at: nil
+          )
+          return
+        end
+
         Rails.logger.error "LLM Job Failed with Exception: #{error_msg}"
-        env.loop.update!(status: "failed", error_message: error_msg)
 
-        if env.triggering_message
-          env.triggering_message.update!(status: "failed", error_message: error_msg)
-          env.triggering_message.broadcast_update
+        # Message states and counters are generation-owned: they run inside
+        # the status CAS (under the loop lock), so a stale worker whose token
+        # already lost performs zero mutations against the current run.
+        transitioned = env.loop.transition_status(
+          from: :running,
+          to: :failed,
+          expected_execution_token: env.execution_token,
+          error_message: error_msg,
+          execution_token: nil,
+          lease_expires_at: nil
+        ) do
+          env.triggering_message&.update!(status: "failed", error_message: error_msg)
+          # Keep any failed processing shell hidden (born-hidden protocol) so a
+          # partial never re-enters a retried turn's payload as history.
+          env.assistant_message&.update!(status: "failed", error_message: error_msg, is_hidden: true)
+
+          # Capture duration up to this point
+          if env.request_started_at
+            duration = (Time.current - env.request_started_at).to_f
+            env.loop.increment!(:duration_generation, duration)
+          end
         end
 
-        if env.assistant_message
-          env.assistant_message.update!(status: "failed", error_message: error_msg)
-          env.assistant_message.broadcast_update
-        end
-
-        # Capture duration up to this point
-        if env.request_started_at
-          duration = (Time.current - env.request_started_at).to_f
-          env.loop.increment!(:duration_generation, duration)
+        if transitioned
+          env.triggering_message&.broadcast_update
+          env.assistant_message&.broadcast_update
         end
 
         # We don't re-raise here because ActiveJob would just retry it endlessly.

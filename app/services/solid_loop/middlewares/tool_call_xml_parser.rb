@@ -17,30 +17,57 @@ module SolidLoop
         extracted = extract_from_legacy_xml(msg.content, env.payload[:model])
 
         if extracted.any?
-          # Revert the loop status to active since we found tool calls
-          env.loop.update!(status: "running") if env.loop.completed?
+          # Revival, tool-call persistence and successor-job dispatch commit
+          # atomically (same-DB transactional job backend): a crash or
+          # rollback leaves neither a revived loop without jobs nor jobs for
+          # rows that never committed.
+          env.loop.transaction do
+            revived = env.loop.transition_status(
+              from: :completed,
+              to: :running,
+              expected_execution_token: nil,
+              execution_token: env.execution_token
+            )
+            next unless revived
 
-          # Save raw JSON representation just in case it's needed
-          msg.update!(tool_calls_raw: extracted)
+            # Save raw JSON representation just in case it's needed
+            msg.update!(tool_calls_raw: extracted)
 
-          extracted.each do |tc|
-            begin
-              args = JSON.parse(tc.dig("function", "arguments") || "{}")
-              atc = msg.tool_calls.create!(
-                tool_call_id: tc["id"],
-                function_name: tc.dig("function", "name"),
-                arguments: args
-              )
-              SolidLoop::ToolExecutionJob.perform_later(atc.id)
-            rescue JSON::ParserError => e
-              error_msg = "Invalid JSON in tool call arguments: #{e.message}. Raw: #{tc.dig('function', 'arguments')}"
-              Rails.logger.error error_msg
-              env.loop.messages.create!(
-                role: "tool",
-                tool_call_id: tc["id"],
-                content: error_msg,
-                status: "success"
-              )
+            extracted.each do |tc|
+              begin
+                args = JSON.parse(tc.dig("function", "arguments") || "{}")
+                msg.tool_calls.create!(
+                  tool_call_id: tc["id"],
+                  function_name: tc.dig("function", "name"),
+                  arguments: args
+                )
+              rescue JSON::ParserError => e
+                error_msg = "Invalid JSON in tool call arguments: #{e.message}. Raw: #{tc.dig('function', 'arguments')}"
+                Rails.logger.error error_msg
+                env.loop.messages.create!(
+                  role: "tool",
+                  tool_call_id: tc["id"],
+                  content: error_msg,
+                  status: "success"
+                )
+              end
+            end
+
+            # Explicit ordered scope — never rely on association default order.
+            persisted_tool_calls = msg.tool_calls.ordered.to_a
+
+            # Same emission policy as ResponseParsing: parallel agents dispatch
+            # every call at once; sequential agents dispatch only the first and
+            # let ResponseCreation chain the rest.
+            calls_to_dispatch =
+              if env.agent.sequential_tool_calls?
+                persisted_tool_calls.first(1)
+              else
+                persisted_tool_calls
+              end
+
+            calls_to_dispatch.each do |tool_call|
+              SolidLoop.enqueue!(SolidLoop::ToolExecutionJob, tool_call.id, env.execution_token)
             end
           end
         end

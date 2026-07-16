@@ -1,0 +1,148 @@
+<div class="sl-card">
+  <div class="sl-page-header">
+    <div>
+      <h1 class="sl-page-header__title">Loop #<%= @loop.id %></h1>
+      <p class="sl-page-header__meta">Agent: <%= @loop.agent_class_name %></p>
+    </div>
+    <div class="sl-page-header__actions">
+      <% if @loop.observe_enabled? %>
+        <span class="sl-badge sl-badge--live">LIVE</span>
+      <% end %>
+      <span class="sl-badge sl-badge--<%= @loop.status %>"><%= @loop.status.upcase %></span>
+
+      <% if @loop.observe_enabled? %>
+        <%= button_to "Disable Live View", observe_loop_path(@loop), method: :patch, class: "sl-btn sl-btn--small sl-btn--primary" %>
+      <% else %>
+        <%= button_to "Enable Live View", observe_loop_path(@loop), method: :patch, class: "sl-btn sl-btn--small" %>
+      <% end %>
+
+      <% if @loop.admin_frozen? %>
+        <%= button_to "Unfreeze", unfreeze_loop_path(@loop), method: :patch, class: "sl-btn sl-btn--small sl-btn--primary" %>
+      <% else %>
+        <%= button_to "Freeze", freeze_loop_path(@loop), method: :patch, class: "sl-btn sl-btn--small" %>
+      <% end %>
+
+      <%= button_to "Force Stop", force_stop_loop_path(@loop), method: :patch, class: "sl-btn sl-btn--small sl-btn--error", disabled: @loop.status == "failed" %>
+    </div>
+  </div>
+</div>
+
+<div class="sl-layout-split">
+  <div class="sl-layout-split__main">
+    <div class="sl-page-header" style="margin-bottom: 12px;">
+      <h3>Messages</h3>
+      <%= form_with url: loop_path(@loop), method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+        <%= f.select :role,
+            options_for_select([["All Roles", ""]] + SolidLoop::Message.roles.keys.map { |r| [r.upcase, r] }, params[:role]),
+            {},
+            class: "sl-btn sl-btn--small",
+            onchange: "this.form.submit()" %>
+        <label class="sl-stat-card__label" style="display: flex; align-items: center; gap: 6px;">
+          <%= f.check_box :has_tool_call, { checked: params[:has_tool_call] == "1", onchange: "this.form.submit()" }, "1", "0" %>
+          Tool messages
+        </label>
+        <label class="sl-stat-card__label" style="display: flex; align-items: center; gap: 6px;">
+          <%= f.check_box :has_reasoning, { checked: params[:has_reasoning] == "1", onchange: "this.form.submit()" }, "1", "0" %>
+          Reasoning
+        </label>
+        <% if params[:role].present? || params[:has_tool_call] == "1" || params[:has_reasoning] == "1" %>
+          <%= link_to "Clear", loop_path(@loop), class: "sl-btn sl-btn--small" %>
+        <% end %>
+      <% end %>
+    </div>
+
+    <% if @loop.observe_enabled? && defined?(Turbo) %>
+      <%= turbo_stream_from "solid_loop:loop:#{@loop.id}" %>
+    <% end %>
+
+    <div id="sl-messages" class="sl-mt-15">
+      <%= render partial: "solid_loop/messages/message", collection: @messages %>
+    </div>
+
+    <%= render "solid_loop/shared/pagination", pagination: @messages_pagination %>
+  </div>
+
+  <div class="sl-layout-split__sidebar">
+    <div class="sl-card">
+      <h3>Run Metrics</h3>
+      <div class="sl-mt-10">
+        <div class="sl-message__footer-item">
+          Tokens: <span class="sl-message__footer-value">P<%= @loop.tokens_prompt %> + C<%= @loop.tokens_completion %></span>
+        </div>
+        <% if @loop.tokens_prompt_cached > 0 %>
+          <div class="sl-message__footer-item" style="color: var(--sl-success);">
+            Cached: <span class="sl-message__footer-value" style="color: var(--sl-success);"><%= @loop.tokens_prompt_cached %></span>
+          </div>
+        <% end %>
+        <div class="sl-message__footer-item">
+          Total Cost: <span class="sl-message__footer-value" style="color: var(--sl-accent); font-size: 1.1em;"><%= sl_money(@loop.cost) %></span>
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid var(--sl-border-color); margin: 10px 0;">
+
+        <div class="sl-message__footer-item">
+          LLM Time: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_generation&.to_f || 0, precision: 2) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Parsing Time: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_parsing&.to_f || 0, precision: 2) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Tool Time: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_tools&.to_f || 0, precision: 2) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Total Duration: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_total&.to_f || 0, precision: 2) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Steps: <span class="sl-message__footer-value"><%= @loop.step_count %></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Cross-links</h3>
+      <div class="sl-mt-10" style="display: flex; flex-direction: column; gap: 8px;">
+        <%= link_to "View all Events", events_path(loop_id: @loop.id), class: "sl-btn sl-btn--small" %>
+        <%= link_to "View all Tool Calls", tool_calls_path(loop_id: @loop.id), class: "sl-btn sl-btn--small" %>
+        <%= link_to "View all Messages", messages_path(loop_id: @loop.id), class: "sl-btn sl-btn--small" %>
+        <% if @loop.mcp_sessions.any? %>
+          <% @loop.mcp_sessions.each do |session| %>
+            <%= link_to "MCP Inspector: #{session.mcp_name}", inspector_mcp_session_path(session), class: "sl-btn sl-btn--small sl-btn--primary" %>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+
+    <div class="sl-card">
+      <h3>State Details</h3>
+      <div class="sl-json"><%= JSON.pretty_generate({ observe_enabled: @loop.observe_enabled, frozen_at: @loop.frozen_at, metadata: @loop.metadata }) %></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function() {
+    const messages = document.getElementById('sl-messages');
+    const contentArea = document.querySelector('.sl-content-area');
+    let autoScroll = true;
+
+    if (messages && contentArea) {
+      // Auto-scroll on initial load
+      contentArea.scrollTop = contentArea.scrollHeight;
+
+      // Listen for new items being added to the list (via Turbo Streams)
+      const observer = new MutationObserver((mutations) => {
+        if (autoScroll) {
+          contentArea.scrollTop = contentArea.scrollHeight;
+        }
+      });
+
+      observer.observe(messages, { childList: true });
+
+      // Pause auto-scroll if user scrolls up
+      contentArea.addEventListener('scroll', () => {
+        const atBottom = Math.abs(contentArea.scrollHeight - contentArea.scrollTop - contentArea.clientHeight) < 20;
+        autoScroll = atBottom;
+      });
+    }
+  })();
+</script>

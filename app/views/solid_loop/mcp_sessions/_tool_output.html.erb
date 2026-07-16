@@ -1,0 +1,11 @@
+<div class="sl-json sl-pre-wrap" style="color: <%= is_error ? 'var(--sl-error)' : 'var(--sl-text-color)' %>">
+  <%= result %>
+</div>
+<div class="sl-mt-10 sl-page-header__meta" style="font-size: 0.8em;">
+  Duration: <%= number_with_precision(duration, precision: 3) %>s
+</div>
+<% if log.present? %>
+  <div class="sl-json sl-pre-wrap sl-mt-10" style="font-size: 0.75em; color: var(--sl-muted-text);">
+    <%= log %>
+  </div>
+<% end %>

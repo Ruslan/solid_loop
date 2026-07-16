@@ -1,0 +1,121 @@
+<div class="sl-page-header">
+  <div>
+    <h1 class="sl-page-header__title">Message #<%= @message.id %></h1>
+    <p class="sl-page-header__meta">
+      Loop #<%= @message.loop_id %> | Role: <strong><%= @message.role.upcase %></strong>
+      <% if (model_name = @message.metadata&.dig("model")).present? %>
+        | Model: <strong><%= model_name %></strong>
+      <% end %>
+    </p>
+  </div>
+  <div class="sl-page-header__actions">
+    <%= link_to "Back to Loop", loop_path(@message.loop_id), class: "sl-btn" %>
+  </div>
+</div>
+
+<div class="sl-layout-split">
+  <div class="sl-layout-split__main">
+    <div class="sl-card">
+      <h3>Content</h3>
+      <div class="sl-json sl-mt-10 sl-pre-wrap"><%= @message.content %></div>
+    </div>
+
+    <% if @message.reasoning_content.present? %>
+      <div class="sl-card">
+        <h3>Reasoning</h3>
+        <div class="sl-json sl-mt-10 sl-pre-wrap" style="color: var(--sl-muted-text); font-style: italic;"><%= @message.reasoning_content %></div>
+      </div>
+    <% end %>
+
+    <% if @message.tool_calls_raw.present? %>
+      <div class="sl-card">
+        <h3>Raw Tool Calls</h3>
+        <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@message.tool_calls_raw) %></div>
+      </div>
+    <% end %>
+
+    <% if @message.tool_calls.any? %>
+      <div class="sl-card">
+        <h3>Associated Tool Calls</h3>
+        <table class="sl-table sl-mt-10">
+          <thead>
+            <tr>
+              <th class="sl-table__th">ID</th>
+              <th class="sl-table__th">Function</th>
+              <th class="sl-table__th">Status</th>
+              <th class="sl-table__th">Duration</th>
+              <th class="sl-table__th"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @message.tool_calls.each do |tc| %>
+              <tr>
+                <td class="sl-table__td"><%= tc.id %></td>
+                <td class="sl-table__td"><strong><%= tc.function_name %></strong></td>
+                <td class="sl-table__td">
+                  <span class="sl-badge sl-badge--<%= tc.is_success ? 'success' : 'error' %>">
+                    <%= tc.is_success ? 'SUCCESS' : 'FAILED' %>
+                  </span>
+                </td>
+                <td class="sl-table__td"><%= number_with_precision(tc.duration, precision: 3) %>s</td>
+                <td class="sl-table__td" style="text-align: right;">
+                  <%= link_to "View", tool_call_path(tc), class: "sl-btn sl-btn--small" %>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </div>
+
+  <div class="sl-layout-split__sidebar">
+    <div class="sl-card">
+      <h3>Message Metrics</h3>
+      <div class="sl-mt-10">
+        <% if (model_name = @message.metadata&.dig("model")).present? %>
+          <div class="sl-message__footer-item">
+            Model: <span class="sl-message__footer-value"><%= model_name %></span>
+          </div>
+        <% end %>
+        <div class="sl-message__footer-item">
+          Prompt Tokens: <span class="sl-message__footer-value"><%= @message.tokens_prompt %></span>
+        </div>
+        <div class="sl-message__footer-item">
+          Completion Tokens: <span class="sl-message__footer-value"><%= @message.tokens_completion %></span>
+        </div>
+        <% if @message.tokens_prompt_cached > 0 %>
+          <div class="sl-message__footer-item" style="color: var(--sl-success);">
+            Cached Tokens: <span class="sl-message__footer-value" style="color: var(--sl-success);"><%= @message.tokens_prompt_cached %></span>
+          </div>
+        <% end %>
+        <div class="sl-message__footer-item">
+          Cost: <span class="sl-message__footer-value"><%= sl_money(@message.cost) %></span>
+        </div>
+        
+        <hr style="border: 0; border-top: 1px solid var(--sl-border-color); margin: 10px 0;">
+        
+        <div class="sl-message__footer-item">
+          TTFT: <span class="sl-message__footer-value"><%= number_with_precision(@message.ttft, precision: 3) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          TPS: <span class="sl-message__footer-value"><%= @message.tps %></span>
+        </div>
+        <div class="sl-message__footer-item">
+          Thinking: <span class="sl-message__footer-value"><%= number_with_precision(@message.duration_thinking, precision: 3) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Generation: <span class="sl-message__footer-value"><%= number_with_precision(@message.duration_generation, precision: 3) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Cumulative: <span class="sl-message__footer-value"><%= number_with_precision(@message.cumulative_duration, precision: 3) %>s</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Metadata</h3>
+      <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@message.metadata || {}) rescue @message.metadata %></div>
+    </div>
+  </div>
+</div>

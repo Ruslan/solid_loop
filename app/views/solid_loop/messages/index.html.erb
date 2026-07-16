@@ -1,0 +1,80 @@
+<div class="sl-page-header">
+  <h2>Messages</h2>
+</div>
+
+<div class="sl-card">
+  <%= form_with url: messages_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Role:</span>
+      <%= f.select :role, 
+          options_for_select([["All Roles", ""]] + SolidLoop::Message.roles.keys.map { |r| [r.upcase, r] }, params[:role]), 
+          {}, 
+          class: "sl-btn sl-btn--small", 
+          onchange: "this.form.submit()" %>
+    </div>
+    
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Loop ID:</span>
+      <%= f.text_field :loop_id, value: params[:loop_id], class: "sl-btn sl-btn--small", style: "width: 80px;", placeholder: "ID" %>
+      <%= f.submit "Filter", class: "sl-btn sl-btn--small sl-btn--primary" %>
+    </div>
+
+    <label class="sl-stat-card__label" style="display: flex; align-items: center; gap: 6px; margin-left: 20px;">
+      <%= f.check_box :has_tool_call, { checked: params[:has_tool_call] == "1", onchange: "this.form.submit()" }, "1", "0" %>
+      Tool messages
+    </label>
+
+    <label class="sl-stat-card__label" style="display: flex; align-items: center; gap: 6px; margin-left: 12px;">
+      <%= f.check_box :has_reasoning, { checked: params[:has_reasoning] == "1", onchange: "this.form.submit()" }, "1", "0" %>
+      Reasoning
+    </label>
+
+    <% if params[:role].present? || params[:loop_id].present? || params[:has_tool_call] == "1" || params[:has_reasoning] == "1" %>
+      <%= link_to "Clear Filters", messages_path, class: "sl-btn sl-btn--small", style: "margin-left: 20px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Loop</th>
+      <th class="sl-table__th">Role</th>
+      <th class="sl-table__th">Model</th>
+      <th class="sl-table__th">Tokens</th>
+      <th class="sl-table__th">Cost</th>
+      <th class="sl-table__th">Created At</th>
+      <th class="sl-table__th"></th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @messages.each do |message| %>
+      <tr>
+        <td class="sl-table__td"><%= message.id %></td>
+        <td class="sl-table__td">
+          <%= link_to "Loop ##{message.loop_id}", loop_path(message.loop_id), style: "color: inherit;" if message.loop_id %>
+        </td>
+        <td class="sl-table__td">
+          <span class="sl-badge sl-badge--<%= 
+            case message.role
+            when 'user' then 'success'
+            when 'assistant' then 'processing'
+            when 'tool' then 'pending'
+            else 'queued'
+            end
+          %>"><%= message.role.upcase %></span>
+        </td>
+        <td class="sl-table__td"><%= message.metadata&.dig("model").presence || "—" %></td>
+        <td class="sl-table__td">P<%= message.tokens_prompt %>+C<%= message.tokens_completion %></td>
+        <td class="sl-table__td"><%= sl_money(message.cost) %></td>
+        <td class="sl-table__td"><%= message.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+        <td class="sl-table__td" style="text-align: right;">
+          <%= link_to "View", message_path(message), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

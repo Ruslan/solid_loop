@@ -1,0 +1,94 @@
+<div class="sl-page-header">
+  <div>
+    <h1 class="sl-page-header__title">MCP Inspector: <%= @mcp_session.mcp_name %></h1>
+    <p class="sl-page-header__meta">Loop #<%= @mcp_session.loop_id %> | Transport: <%= @mcp_session.transport_kind %> | Session: <%= @mcp_session.session_id %></p>
+  </div>
+  <div class="sl-page-header__actions">
+    <%= link_to "Back to Loop", loop_path(@mcp_session.loop_id), class: "sl-btn" %>
+  </div>
+</div>
+
+<div class="sl-layout-split">
+  <div class="sl-layout-split__sidebar" style="width: 250px;">
+    <div class="sl-card">
+      <h3>Tools</h3>
+      <nav class="sl-mt-10" style="display: flex; flex-direction: column; gap: 4px;">
+        <% @tools.each do |tool| %>
+          <%= link_to inspector_mcp_session_path(@mcp_session, tool_name: tool.name), 
+              class: "sl-btn sl-btn--small #{'sl-btn--primary' if @selected_tool&.name == tool.name}",
+              style: "text-align: left; justify-content: flex-start;" do %>
+            <%= tool.name %>
+          <% end %>
+        <% end %>
+      </nav>
+    </div>
+  </div>
+
+  <div class="sl-layout-split__main">
+    <% if @selected_tool %>
+      <div class="sl-card">
+        <h2 class="sl-page-header__title"><%= @selected_tool.name %></h2>
+        <p class="sl-page-header__meta sl-mt-10"><%= @selected_tool.description %></p>
+
+        <%= form_with url: run_tool_mcp_session_path(@mcp_session), method: :post, class: "sl-mt-15" do |f| %>
+          <%= hidden_field_tag :tool_name, @selected_tool.name %>
+          
+          <div style="display: flex; flex-direction: column; gap: 15px;">
+            <% 
+               properties = @selected_tool.input_schema&.dig("properties") || {} 
+               required = @selected_tool.input_schema&.dig("required") || []
+            %>
+            
+            <% properties.each do |key, schema| %>
+              <div>
+                <label class="sl-stat-card__label" style="display: block; margin-bottom: 5px;">
+                  <%= key %> <%= required.include?(key) ? "*" : "" %>
+                  <% if schema["type"] %>
+                    <span style="font-weight: normal; opacity: 0.7;">(<%= schema["type"] %>)</span>
+                  <% end %>
+                </label>
+                
+                <% 
+                   value = @replay_arguments&.dig(key) 
+                   value = value.to_json if value.is_a?(Hash) || value.is_a?(Array)
+                %>
+
+                <% if schema["type"] == "boolean" %>
+                  <%= select_tag "arguments[#{key}]", options_for_select([["True", true], ["False", false]], value), class: "sl-json", style: "width: 100%; height: auto;" %>
+                <% else %>
+                  <%= text_area_tag "arguments[#{key}]", value, rows: 2, class: "sl-json", style: "width: 100%;", placeholder: schema["description"] %>
+                <% end %>
+                
+                <% if schema["description"] %>
+                  <p style="font-size: 0.75em; color: var(--sl-muted-text); margin-top: 4px;"><%= schema["description"] %></p>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
+
+          <div class="sl-mt-15">
+            <%= f.submit "Run Tool", class: "sl-btn sl-btn--primary" %>
+          </div>
+        <% end %>
+      </div>
+
+      <div class="sl-card">
+        <h3>Output</h3>
+        <div id="sl-inspector-output" class="sl-mt-10">
+          <div class="sl-json" style="min-height: 100px; color: var(--sl-muted-text); font-style: italic;">
+            Tool output will appear here...
+          </div>
+        </div>
+      </div>
+      
+      <div class="sl-card">
+        <h3>Input Schema</h3>
+        <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@selected_tool.input_schema) %></div>
+      </div>
+    <% else %>
+      <div class="sl-card" style="text-align: center; padding: 50px;">
+        <p style="color: var(--sl-muted-text);">Select a tool from the sidebar to begin.</p>
+      </div>
+    <% end %>
+  </div>
+</div>

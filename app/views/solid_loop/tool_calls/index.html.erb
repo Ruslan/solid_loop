@@ -1,0 +1,53 @@
+<div class="sl-card">
+  <%= form_with url: tool_calls_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="sl-stat-card__label">Loop ID:</span>
+      <%= f.text_field :loop_id, value: params[:loop_id], class: "sl-btn sl-btn--small", style: "width: 80px;", placeholder: "ID" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Function:</span>
+      <%= f.text_field :function_name, value: params[:function_name], class: "sl-btn sl-btn--small", placeholder: "list_files" %>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
+      <span class="sl-stat-card__label">Status:</span>
+      <%= f.select :success,
+          options_for_select([["All", ""], ["Success", "success"], ["Failed", "failed"]], params[:success]),
+          {},
+          class: "sl-btn sl-btn--small",
+          onchange: "this.form.submit()" %>
+    </div>
+    <%= f.submit "Filter", class: "sl-btn sl-btn--small sl-btn--primary", style: "margin-left: 12px;" %>
+    <% if params[:loop_id].present? || params[:function_name].present? || params[:success].present? %>
+      <%= link_to "Clear Filters", tool_calls_path, class: "sl-btn sl-btn--small", style: "margin-left: 12px;" %>
+    <% end %>
+  <% end %>
+</div>
+
+<table class="sl-table">
+  <thead>
+    <tr>
+      <th class="sl-table__th">ID</th>
+      <th class="sl-table__th">Message ID</th>
+      <th class="sl-table__th">Function</th>
+      <th class="sl-table__th">Status</th>
+      <th class="sl-table__th">Created At</th>
+      <th class="sl-table__th">Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    <% @tool_calls.each do |tool_call| %>
+      <tr>
+        <td class="sl-table__td"><%= tool_call.id %></td>
+        <td class="sl-table__td"><%= link_to tool_call.message_id, message_path(tool_call.message_id) if tool_call.message_id %></td>
+        <td class="sl-table__td"><%= tool_call.function_name %></td>
+        <td class="sl-table__td"><span class="sl-badge sl-badge--<%= tool_call.error_message.present? ? 'error' : 'success' %>"><%= tool_call.error_message.present? ? 'failed' : 'success' %></span></td>
+        <td class="sl-table__td"><%= tool_call.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+        <td class="sl-table__td">
+          <%= link_to "View", tool_call_path(tool_call), class: "sl-btn sl-btn--small" %>
+        </td>
+      </tr>
+    <% end %>
+  </tbody>
+</table>
+
+<%= render "solid_loop/shared/pagination", pagination: @pagination %>

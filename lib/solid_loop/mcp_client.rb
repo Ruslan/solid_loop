@@ -1,43 +1,34 @@
-require "faraday"
-require "stringio"
-require "logger"
+require "solid_loop/mcp"
 
 module SolidLoop
   class McpError < StandardError; end
   class McpSessionInvalidError < McpError; end
   class McpToolError < McpError; end
 
+  # Thin MCP protocol layer: builds JSON-RPC envelopes and delegates I/O to a
+  # transport implementing SolidLoop::Mcp::Transport. Defaults to
+  # Mcp::HttpTransport built from the url/token/headers keywords.
   class McpClient
-    attr_reader :last_response
+    attr_reader :last_result, :transport
 
-    def initialize(url, token: nil, timeout: 60, headers: {}, initialize_params: {}, stateless: false)
-      @url = url
-      @token = token
-      @timeout = timeout
-      @extra_headers = headers
+    def initialize(url = nil, token: nil, timeout: 60, headers: {}, initialize_params: {}, stateless: false, transport: nil, context: nil)
       @initialize_params = initialize_params
       @stateless = stateless
-      @last_response = nil
-    end
-
-    def connection(session_id = nil)
-      @log_buffer = StringIO.new
-      logger = Logger.new(@log_buffer)
-      logger.formatter = proc { |_severity, _datetime, _progname, msg| "#{msg}\n" }
-
-      Faraday.new(url: @url) do |f|
-        f.request :json
-        f.response :json
-        f.response :logger, logger, bodies: { request: true, response: true }, headers: true
-        f.options.timeout = @timeout
-        f.headers = default_headers(session_id)
-        f.adapter Faraday.default_adapter
-      end
+      @transport = transport || Mcp::HttpTransport.new(url: url, token: token, timeout: timeout, headers: headers)
+      @context = context
+      @last_result = nil
     end
 
     def wire_log
-      log = @log_buffer&.string || "No response captured"
-      log.gsub(/Authorization: .*?$/i, "Authorization: [REDACTED]")
+      return "No response captured" unless last_result
+
+      lines = [
+        "request: #{pretty_json(last_result.raw_request)}",
+        "status: #{last_result.status}",
+        "response: #{pretty_json(last_result.raw_response)}"
+      ]
+      lines << "stderr: #{last_result.stderr}" if last_result.stderr.present?
+      lines.join("\n")
     end
 
     def initialize_session
@@ -47,69 +38,120 @@ module SolidLoop
         clientInfo:      { name: "solid_loop", version: SolidLoop::VERSION }
       }
 
-      payload = {
-        jsonrpc: "2.0",
-        id:      SecureRandom.uuid,
-        method:  "initialize",
-        params:  base_params.deep_merge(@initialize_params)
-      }
+      deliver(envelope("initialize", base_params.deep_merge(@initialize_params)))
 
-      @last_response = connection.post("", payload, default_headers)
-
-      if @last_response.success?
-        @last_response.headers["Mcp-Session-Id"] || stateless_session_id
-      else
-        raise McpError, "Failed to initialize MCP session: #{@last_response.status} #{@last_response.body}"
+      unless success?
+        raise McpError, "Failed to initialize MCP session: #{last_result.status} #{body_string}"
       end
+      if (error = protocol_error)
+        raise McpError, "Failed to initialize MCP session: #{error.to_json}"
+      end
+
+      last_result.session_id || stateless_session_id
     end
 
     def list_tools(session_id)
-      payload = {
-        jsonrpc: "2.0",
-        id: SecureRandom.uuid,
-        method: "tools/list",
-        params: {}
-      }
+      deliver(envelope("tools/list", {}), session_id: session_id)
+      validate_result!(session_id)
 
-      @last_response = connection(session_id).post("", payload)
-
-      if @last_response.success?
-        @last_response.body.dig("result", "tools") || []
-      else
-        handle_error_response(@last_response)
-      end
+      body_hash.dig("result", "tools") || []
     end
 
-    def call_tool(session_id, name, arguments)
-      payload = {
-        jsonrpc: "2.0",
-        id: SecureRandom.uuid,
-        method: "tools/call",
-        params: {
-          name: name,
-          arguments: arguments
-        }
-      }
+    # meta: optional MCP `_meta` hash for the tools/call params (e.g. the
+    # per-ToolCall idempotency key under "solidloop/idempotencyKey").
+    def call_tool(session_id, name, arguments, meta: nil)
+      params = { name: name, arguments: arguments }
+      params[:_meta] = meta if meta.present?
 
-      @last_response = connection(session_id).post("", payload)
+      deliver(envelope("tools/call", params), session_id: session_id)
+      validate_result!(session_id)
 
-      if @last_response.success?
-        process_tool_result(@last_response.body)
-      else
-        handle_error_response(@last_response)
-      end
+      process_tool_result(last_result.body)
+    end
+
+    # Capabilities advertised by the server in the last initialize response.
+    # Meaningful right after initialize_session.
+    def server_capabilities
+      body_hash.dig("result", "capabilities") || {}
+    end
+
+    def last_tool_error?
+      body_hash.dig("result", "isError") == true
+    end
+
+    def list_prompts(session_id)
+      deliver(envelope("prompts/list", {}), session_id: session_id)
+      validate_result!(session_id)
+
+      body_hash.dig("result", "prompts") || []
+    end
+
+    # Returns the MCP prompt result: { "description" => ..., "messages" => [...] }.
+    def get_prompt(session_id, name, arguments = {})
+      deliver(envelope("prompts/get", { name: name, arguments: arguments }), session_id: session_id)
+      validate_result!(session_id)
+
+      body_hash["result"] || {}
+    end
+
+    def list_resources(session_id)
+      deliver(envelope("resources/list", {}), session_id: session_id)
+      validate_result!(session_id)
+
+      body_hash.dig("result", "resources") || []
+    end
+
+    # Returns the MCP resource contents array (text and/or blob entries).
+    def read_resource(session_id, uri)
+      deliver(envelope("resources/read", { uri: uri }), session_id: session_id)
+      validate_result!(session_id)
+
+      body_hash.dig("result", "contents") || []
     end
 
     private
 
-    def handle_error_response(response)
-      body_str = response.body.is_a?(Hash) ? response.body.to_json : response.body.to_s
+    # Resets last_result first so a transport-level raise never leaves the
+    # previous call's result behind — Events would record the wrong envelope.
+    def deliver(payload, session_id: nil)
+      @last_result = nil
+      @last_result = transport.deliver(payload, session_id: session_id, context: @context)
+    end
 
-      if response.status == 401
-        raise McpSessionInvalidError, "Session #{response.env.request_headers['Mcp-Session-Id']} is invalid"
+    def envelope(method, params)
+      { jsonrpc: "2.0", id: SecureRandom.uuid, method: method, params: params }
+    end
+
+    def success?
+      (200..299).cover?(last_result.status)
+    end
+
+    def validate_result!(session_id)
+      unless success?
+        if [ 401, 404 ].include?(last_result.status)
+          raise McpSessionInvalidError, "Session #{session_id} is invalid"
+        end
+
+        raise McpError, "MCP Error (HTTP #{last_result.status}): #{body_string}"
       end
 
-      raise McpError, "MCP Error (HTTP #{response.status}): #{body_str}"
+      if (error = protocol_error)
+        raise McpError, "MCP protocol error #{error['code']}: #{error['message']}"
+      end
+    end
+
+    def protocol_error
+      error = body_hash["error"]
+      error.is_a?(Hash) ? error : nil
+    end
+
+    def body_hash
+      last_result.body.is_a?(Hash) ? last_result.body : {}
+    end
+
+    def body_string
+      body = last_result.body
+      body.is_a?(Hash) ? body.to_json : body.to_s
     end
 
     def stateless_session_id
@@ -117,20 +159,17 @@ module SolidLoop
       SecureRandom.uuid
     end
 
-    def default_headers(session_id = nil)
-      h = { "Content-Type" => "application/json" }
-      h["Authorization"] = "Bearer #{@token}" if @token.present?
-      h["Mcp-Session-Id"] = session_id if session_id
-      h.merge(@extra_headers)
+    def pretty_json(payload)
+      payload.is_a?(String) ? payload : JSON.pretty_generate(payload)
     end
 
     def process_tool_result(body)
-      content = body.dig("result", "content")
+      content = body.is_a?(Hash) ? body.dig("result", "content") : nil
       if content.is_a?(Array)
         texts = content.select { |item| item["type"] == "text" }.map { |item| item["text"] }
         texts.join("\n")
       else
-        JSON.pretty_generate(body)
+        body.is_a?(Hash) ? JSON.pretty_generate(body) : body.to_s
       end
     end
   end

@@ -1,0 +1,59 @@
+<div class="sl-page-header">
+  <div>
+    <h1 class="sl-page-header__title">Tool Call #<%= @tool_call.id %></h1>
+    <p class="sl-page-header__meta">Loop #<%= @tool_call.message&.loop_id %> | Function: <strong><%= @tool_call.function_name %></strong></p>
+  </div>
+  <div class="sl-page-header__actions">
+    <%= link_to "Back to Loop", loop_path(@tool_call.message.loop_id), class: "sl-btn" if @tool_call.message&.loop_id %>
+    <% if @tool_call.mcp_session_id %>
+      <%= link_to "Replay in Inspector", inspector_mcp_session_path(@tool_call.mcp_session_id, replay_tool_call_id: @tool_call.id), class: "sl-btn sl-btn--primary" %>
+    <% end %>
+  </div>
+</div>
+
+<div class="sl-layout-split">
+  <div class="sl-layout-split__main">
+    <div class="sl-card">
+      <h3>Arguments</h3>
+      <div class="sl-json sl-mt-10"><%= JSON.pretty_generate(@tool_call.arguments || {}) rescue @tool_call.arguments %></div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Result</h3>
+      <div class="sl-json sl-mt-10 <%= 'sl-pre-wrap' if @tool_call.result&.include?("\n") %>"><%= @tool_call.result %></div>
+    </div>
+
+    <% if @tool_call.error_message.present? %>
+      <div class="sl-card" style="border-left: 4px solid var(--sl-error);">
+        <h3 style="color: var(--sl-error);">Error Message</h3>
+        <div class="sl-json sl-mt-10" style="color: var(--sl-error);"><%= @tool_call.error_message %></div>
+      </div>
+    <% end %>
+  </div>
+
+  <div class="sl-layout-split__sidebar">
+    <div class="sl-card">
+      <h3>Metadata</h3>
+      <div class="sl-mt-10">
+        <div class="sl-message__footer-item">
+          Status: <span class="sl-badge sl-badge--<%= @tool_call.error_message.present? ? 'error' : 'success' %>"><%= @tool_call.error_message.present? ? 'FAILED' : 'SUCCESS' %></span>
+        </div>
+        <div class="sl-message__footer-item">
+          Duration: <span class="sl-message__footer-value"><%= number_with_precision(@tool_call.duration, precision: 3) %>s</span>
+        </div>
+        <div class="sl-message__footer-item">
+          Created: <span class="sl-message__footer-value"><%= @tool_call.created_at.strftime("%Y-%m-%d %H:%M:%S") %></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sl-card">
+      <h3>Relations</h3>
+      <div class="sl-mt-10" style="display: flex; flex-direction: column; gap: 8px;">
+        <%= link_to "Parent Message", message_path(@tool_call.message_id), class: "sl-btn sl-btn--small" if @tool_call.message_id %>
+        <%= link_to "MCP Session", mcp_session_path(@tool_call.mcp_session_id), class: "sl-btn sl-btn--small" if @tool_call.mcp_session_id %>
+        <%= link_to "Loop Details", loop_path(@tool_call.message.loop_id), class: "sl-btn sl-btn--small" if @tool_call.message&.loop_id %>
+      </div>
+    </div>
+  </div>
+</div>

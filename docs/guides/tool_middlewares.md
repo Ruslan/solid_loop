@@ -6,7 +6,7 @@ The execution of agent-side tools (`ToolExecutionJob`) in `SolidLoop` also utili
 
 **Why is this needed?**
 Monolithic background jobs are notoriously difficult to maintain:
-1. Tool execution might involve invoking **Ruby methods** within the same codebase or making remote calls to **MCP (Model Context Protocol) servers**. Middlewares neatly separate these responsibilities.
+1. Every tool uses the MCP interface, either through an in-process `Toolset` or another MCP transport. Middlewares separate policy, telemetry, execution and response creation.
 2. The logic for saving telemetry Events, calculating elapsed duration, and creating the new `tool` message in the loop must be reusable and isolated.
 
 **How it works:**
@@ -15,15 +15,15 @@ Monolithic background jobs are notoriously difficult to maintain:
 - The stack guarantees that even if a tool throws an error within Ruby code or an MCP server is unreachable (Connection Timeout), the system gracefully logs the error, updates `is_success: false`, and transitions the conversational loop to the `failed` state without crashing the ActiveJob thread.
 
 **Extensibility (Custom Middlewares):**
-Unlike the LLM pipeline, which applies globally, tool execution configuration is delegated to the **specific Agent class**.
-An Agent can declare a `configure_tool_middlewares` method and explicitly insert custom layers into the framework's baseline stack using the `Pipeline::Builder` DSL (`insert_before`, `insert_after`, `use`, `replace`, `delete`).
+Unlike the global LLM initializer, tool execution configuration is delegated to the **specific agent instance** handling the loop.
+An agent can implement `configure_tool_middlewares(builder)` and explicitly insert custom layers into the framework's baseline stack using the `Pipeline::Builder` DSL (`insert_before`, `insert_after`, `use`, `replace`, `delete`).
 
 For example, if you need to trigger your own business logic immediately after a tool finishes executing:
 
 ```ruby
 # app/agents/benchmark_agent.rb
-class BenchmarkAgent
-  def self.configure_tool_middlewares(builder)
+class BenchmarkAgent < SolidLoop::Base
+  def configure_tool_middlewares(builder)
     builder.insert_after(SolidLoop::ToolMiddlewares::ToolExecution, BenchmarkEvaluatorMiddleware)
   end
 end
@@ -67,18 +67,82 @@ During a `ToolExecutionJob` (which is typically enqueued by `LlmCompletionJob` w
 * **Response Phase:** On the way back up, the layer inspects `Context.metadata`. If lower layers (like `ToolExecution`) executed an MCP server call and populated network parameters (TCP/IP logs, `mcp_request_data`, `mcp_response_data`), `EventLogging` will save or update a record of this interaction in the database for the debug event log.
 
 ### 4. `ToolExecution`
-* **What it does:** The primary worker layer. It transforms a `tool_call_id` into a Ruby code invocation or an MCP server call, measures execution time, and persists the result.
-* **Request Phase:**
-  1. Searches for `function_name` among the `allowed_tools` Ruby classes.
-     * **Ruby Role:** If found — it executes the `call` method, measures the duration, increments `duration_tools` on the `Loop`, and successfully completes the run.
-  2. If a matching Ruby class is not found, it searches among active **MCP servers**.
-     * **MCP Role:** If found — it triggers the MCP session and saves `mcp_log`, `mcp_request_data`, and `mcp_response_data` into `Context.metadata` for the `EventLogging` layer.
-  3. On failure — records the error string directly into `ToolCall.result`.
-* This layer returns control to the `Pipeline` immediately after execution (it does not invoke `@app.call(env)` if it successfully executed the tool, halting the downstream dive).
+* **What it does:** Resolves the persisted call against the loop's MCP tools,
+  invokes it and commits a terminal `executed_at` checkpoint with the result.
+* Duplicate jobs serialize on the `ToolCall` row. Once `executed_at` is set,
+  later jobs reuse the persisted result and do not invoke the tool again.
+* MCP `isError` results are persisted with `is_success: false`; they remain
+  normal tool responses so the model can self-correct.
+* A policy middleware can call
+  `env.skip_execution!(result:, success: false)` and continue downstream. The
+  supplied result is checkpointed and emitted without invoking MCP. Returning
+  without calling downstream still holds the step for approval.
+* The layer always invokes `@app.call(env)`, allowing `ResponseCreation` to use
+  the same path for executed, rejected and replayed results.
 
 ### 5. `ResponseCreation`
 * **What it does:** The layer responsible for advancing the LLM dialogue. It converts the tool's output into a format suitable for the neural network.
 * **Response Phase:**
   1. Creates a new `SolidLoop::Message` with the role `"tool"`, linking it via `tool_call_id` to the tool we just executed, and assigns the final result (output payload) to the message's content.
-  2. Analyzes the parent `assistant` message: **"Are there any pending, unexecuted tools left for this LLM step?"** (For example, the model issued 3 parallel `tool_calls`).
-  3. If we have just finished the *last* pending parallel `tool_call`, the layer enqueues `SolidLoop::LlmCompletionJob.perform_later`, returning control to the LLM so it can read the tool responses and continue generating text.
+  2. Creates the response idempotently; replaying the same job cannot create a
+     duplicate `tool` message.
+  3. Advances the turn according to the agent's execution mode (see below). Only
+     after *all* results exist does it conditionally queue the next LLM turn, and
+     that completion gate is fenced by the execution token so exactly one job
+     queues the next turn.
+
+## 2b. Parallel vs. sequential tool execution
+
+An assistant turn can return several tool calls. `SolidLoop::Base#sequential_tool_calls?`
+selects how they run; the single flag gates both emission and ordering:
+
+| | `sequential_tool_calls? == false` (default) | `sequential_tool_calls? == true` |
+|---|---|---|
+| **Emission** (`ResponseParsing`) | enqueues **every** call at once → they run in parallel across workers | enqueues **only the first** call |
+| **Ordering guard** (`ToolExecutionJob`) | not applied; any call may run first | rejects any job that is not the first unresolved call |
+| **Continuation** (`ResponseCreation`) | does not chain; each job only fires the completion gate once every result exists | chains the next unresolved call in model order after each result |
+| **Completion gate** | identical in both modes — the job that commits the *last* result queues the next LLM turn |
+
+Safety is orthogonal to ordering and holds in both modes: execution-token
+fencing rejects stale-turn jobs, and the `executed_at` checkpoint makes a
+re-delivered job replay its persisted result instead of re-invoking the tool. In
+parallel mode the N jobs serialize their response creation on the assistant
+message row, so exactly one of them observes "all resolved" and queues the next
+turn.
+
+`resume!` mirrors emission: it re-enters every unresolved call for a parallel
+agent (so a half-finished multi-call turn cannot stall) and only the first for a
+sequential agent.
+
+## 3. Pause, resume and HITL
+
+`Base#resume!` inspects the latest assistant tool turn. If a tool result is
+missing, it re-enqueues that exact step; it starts a new LLM turn only when no
+tool step is unresolved. This is the same re-entry primitive an approval action
+uses after changing its host-owned decision to approved.
+
+Loop transitions are conditional and fenced by an execution token. A worker
+from before a pause/resume cycle cannot complete or fail the new generation.
+Pausing between tool execution and response creation is safe: resume replays the
+persisted checkpoint without repeating the tool.
+
+`executed_at` prevents duplicates after a result is committed. It cannot provide
+exactly-once semantics if a process dies after an external side effect but before
+the database checkpoint commits. For that window SolidLoop supplies a stable
+per-`ToolCall` idempotency key with every invocation — `ctx.idempotency_key` for
+in-process handlers, `_meta["solidloop/idempotencyKey"]` on the wire (see
+`docs/guides/mcp_transports.md`). Irreversible remote tools should dedupe on it.
+
+Approval records, approvers, reasons and deadlines remain host concerns. A
+generic pause TTL is intentionally not provided because `paused` also represents
+manual pauses and safety limits. Hosts should put `expires_at` on the approval,
+resolve approval/timeout races under a lock and use `skip_execution!` to emit an
+expired or rejected result.
+
+**HITL is cleanest under `sequential_tool_calls? == true`.** With sequential
+execution there is a single in-flight tool at a time, so an approval gate has one
+unambiguous step to hold, approve or reject before the next call is dispatched.
+`skip_execution!` still works in either mode, but the parallel default puts every
+call from the turn in flight simultaneously, so per-tool approval must gate each
+of the concurrent jobs independently. Agents that gate tools on human approval
+should opt into sequential execution.

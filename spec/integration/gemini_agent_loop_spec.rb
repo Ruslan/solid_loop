@@ -1,0 +1,149 @@
+require "rails_helper"
+
+RSpec.describe "TestAgent full loop with Gemini dialect and MCP tools", type: :integration do
+  let(:llm_url)   { "http://gemini.local" }
+  let(:api_token) { "gemini-test-key" }
+  let(:model)     { "gemini-2.0-flash" }
+  let(:mcp_url)   { ENV.fetch("TEST_MCP_URL", "http://mcp.local") }
+
+  let(:llm) { GeminiLlmEmulator.new(llm_url, api_token) }
+  let(:mcp) do
+    McpEmulator.new(mcp_url, required_headers: { "X-Workspace-Id" => TestAgent::WORKSPACE_ID }, tools: [
+      tool("list_files",  "Lists files in the working directory"),
+      tool("read_file",   "Reads a file by path",   path: { type: "string" }),
+      tool("write_file",  "Writes content to file", path: { type: "string" }, content: { type: "string" }),
+      tool("shell",       "Runs a shell command",   command: { type: "string" })
+    ])
+  end
+
+  before do
+    WebMock.disable_net_connect!
+    ActiveJob::Base.queue_adapter = :inline
+
+    llm
+    mcp
+
+    mcp.set_tool_result("list_files",  "input.txt")
+    mcp.set_tool_result("write_file",  "File written: main.rb")
+    mcp.set_tool_result("shell",       "hello_world")
+    mcp.set_tool_result("read_file",   "hello_world")
+
+    # Turn 1: initial message → list files
+    llm.set_answer(/Do the task/, {
+      content: "I'll check what files are available.",
+      tool_calls: [tc("fc_01", "list_files", {})]
+    })
+
+    # Turn 2: sees input.txt → writes main.rb
+    llm.set_answer(/input\.txt/, {
+      content: "I see input.txt. Writing a Ruby script.",
+      tool_calls: [tc("fc_02", "write_file", { path: "main.rb", content: "puts 'hello_world'" })]
+    })
+
+    # Turn 3: file written → runs it
+    llm.set_answer(/File written/, {
+      content: "Running the script.",
+      tool_calls: [tc("fc_03", "shell", { command: "ruby main.rb" })]
+    })
+
+    # Turn 4: sees output → reads result file
+    llm.set_answer(/hello_world/, {
+      content: "Script ran successfully. Reading output.",
+      tool_calls: [tc("fc_04", "read_file", { path: "output.txt" })]
+    })
+
+    # Turn 5: final answer
+    llm.set_answer(/hello_world/, {
+      content: "Task completed, output.txt created."
+    })
+  end
+
+  after do
+    ActiveJob::Base.queue_adapter = :test
+  end
+
+  it "executes the full agent cycle via Gemini dialect: list → write → shell → read → done" do
+    loop_record = TestAgent.start!(
+      subject:   nil,
+      message:   "Do the task",
+      dialect:   "gemini",
+      streaming: false,
+      api_token: api_token,
+      base_url:  llm_url,
+      model:     model
+    )
+    loop_record.reload
+
+    expect(loop_record.error_message).to be_nil, "Loop failed: #{loop_record.error_message}"
+    expect(loop_record.status).to eq("completed")
+
+    messages = loop_record.messages.order(:id).to_a
+
+    tool_messages = messages.select { |m| m.role == "tool" }
+    expect(tool_messages.map(&:content)).to eq([
+      "input.txt",
+      "File written: main.rb",
+      "hello_world",
+      "hello_world"
+    ])
+
+    final = messages.last
+    expect(final.role).to eq("assistant")
+    expect(final.content).to eq("Task completed, output.txt created.")
+
+    # MCP session and tools created
+    mcp_session = loop_record.mcp_sessions.find_by(mcp_name: "main")
+    expect(mcp_session).to be_present
+    expect(mcp_session.mcp_tools.pluck(:name)).to match_array(%w[list_files read_file write_file shell])
+
+    # Correct tool call order
+    tool_calls = mcp.requests.select { |r| r["method"] == "tools/call" }
+    expect(tool_calls.map { |r| r.dig("params", "name") }).to eq(%w[list_files write_file shell read_file])
+
+    # X-Workspace-Id sent in every request
+    expect(mcp.observed_headers).to all(include("X-Workspace-Id" => TestAgent::WORKSPACE_ID))
+
+    # LLM received Gemini format (contents, not messages/choices)
+    expect(llm.requests.first).to include("contents")
+    expect(llm.requests.first).not_to have_key("messages")
+    expect(llm.requests.first).not_to have_key("choices")
+  end
+
+  context "with thinking (reasoning)" do
+    it "preserves reasoning_content on the assistant message" do
+      llm.prepend_answer(/Do the task/, {
+        reasoning:  "I need to list files first to understand the workspace.",
+        content:    "Let me check what's here.",
+        tool_calls: [tc("fc_r1", "list_files", {})]
+      })
+      llm.prepend_answer(/input\.txt/, {
+        content: "Done."
+      })
+
+      loop_record = TestAgent.start!(
+        subject: nil, message: "Do the task",
+        dialect: "gemini", streaming: false,
+        api_token: api_token, base_url: llm_url, model: model
+      )
+      loop_record.reload
+
+      expect(loop_record.error_message).to be_nil
+      first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
+      expect(first_assistant.reasoning_content).to eq("I need to list files first to understand the workspace.")
+    end
+  end
+
+  private
+
+  def tool(name, description, **properties)
+    {
+      "name"        => name,
+      "description" => description,
+      "inputSchema" => { "type" => "object", "properties" => properties.transform_values(&:stringify_keys) }
+    }
+  end
+
+  def tc(id, name, args)
+    { id: id, type: "function", function: { name: name, arguments: args.to_json } }
+  end
+end

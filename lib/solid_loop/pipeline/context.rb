@@ -20,19 +20,31 @@ module SolidLoop
       attr_accessor :duration
       attr_accessor :request_url
       attr_accessor :response # Faraday response object
+      # Captured (non-2xx) failing-response envelope so the wire-log Event can
+      # persist status/headers/body even when the streaming adapter has already
+      # drained response.body via on_data.
+      attr_accessor :error_status, :error_headers, :error_body
       attr_accessor :normalized_data # Data normalized by the dialect
       attr_accessor :exception
       attr_accessor :detected_reasoning_field
       attr_accessor :metadata # Hash for middlewares to share custom state
+      attr_accessor :execution_token
+      # The background lease renewer for THIS turn. ResponseParsing
+      # (and any other canonical-write site) calls `heartbeat&.check!` before
+      # committing, so a worker whose lease was lost mid-stream raises
+      # SolidLoop::LostLease instead of writing a turn it no longer owns.
+      attr_accessor :heartbeat
 
-      def initialize(loop_id:)
+      def initialize(loop_id:, execution_token: nil)
         @loop = SolidLoop::Loop.find(loop_id)
+        @execution_token = execution_token
         @metadata = {}
         @payload = {}
       end
 
       def loop_active?
-        !(@loop.completed? || @loop.failed? || @loop.paused?)
+        # Fail closed: a context without a generation token never owns the loop.
+        @loop.running? && @execution_token.present? && @loop.execution_token == @execution_token
       end
 
       def loop_active_fresh?

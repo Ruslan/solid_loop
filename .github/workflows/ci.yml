@@ -36,13 +36,19 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          - name: gem
+            command: bundle exec rspec
+          - name: rails-7-1
+            command: bundle exec appraisal rails-7-1 rspec
+          - name: rails-7-2
+            command: bundle exec appraisal rails-7-2 rspec
+          - name: rails-8-1
+            command: bundle exec appraisal rails-8-1 rspec
 
-    # services:
-    #  redis:
-    #    image: valkey/valkey:8
-    #    ports:
-    #      - 6379:6379
-    #    options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -53,12 +59,29 @@ jobs:
           ruby-version: ruby-3.4.4
           bundler-cache: true
 
-      - name: Run tests
+      - name: Install appraisals
+        run: bundle exec appraisal install
+
+      - name: Prepare test database
         env:
           RAILS_ENV: test
-          # RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-          # REDIS_URL: redis://localhost:6379/0
-        run: bin/rails db:test:prepare test
+        run: bundle exec rails db:test:prepare
+
+      - name: Run ${{ matrix.suite.name }} test suite
+        env:
+          RAILS_ENV: test
+          COVERAGE_NAME: ${{ matrix.suite.name }}
+        run: ${{ matrix.suite.command }}
+
+      - name: Prepare coverage artifact
+        run: cp coverage/.resultset.json coverage/.resultset.${{ matrix.suite.name }}.json
+
+      - name: Upload coverage resultset
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-resultset-${{ matrix.suite.name }}
+          path: ${{ github.workspace }}/coverage/.resultset.${{ matrix.suite.name }}.json
+          if-no-files-found: error
 
       - name: Keep screenshots from failed system tests
         uses: actions/upload-artifact@v4
@@ -67,3 +90,34 @@ jobs:
           name: screenshots
           path: ${{ github.workspace }}/tmp/screenshots
           if-no-files-found: ignore
+
+  coverage:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ruby-3.4.4
+          bundler-cache: true
+
+      - name: Install appraisals
+        run: bundle exec appraisal install
+
+      - name: Download coverage resultsets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-resultset-*
+          path: ${{ github.workspace }}/coverage-artifacts
+          merge-multiple: true
+
+      - name: Merge coverage resultsets
+        run: mkdir -p coverage && cp coverage-artifacts/.resultset.*.json coverage/ && ruby -rjson -e 'files = Dir["coverage/.resultset.*.json"]; merged = files.each_with_object({}) { |path, acc| acc.merge!(JSON.parse(File.read(path))) }; File.write("coverage/.resultset.json", JSON.pretty_generate(merged))'
+
+      - name: Print merged coverage report
+        env:
+          RAILS_ENV: test
+        run: bundle exec rake 'coverage:report[sort]'

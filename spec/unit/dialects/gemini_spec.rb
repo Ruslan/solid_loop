@@ -38,7 +38,8 @@ RSpec.describe SolidLoop::Dialects::Gemini do
           {
             role: "assistant",
             content: "sure",
-            _sl_reasoning: "let me think",
+            thought: "let me think",
+            thought_signature: "sig-1",
             tool_calls: [{ function: { name: "search", arguments: { q: "cats" }.to_json } }]
           }
         ]
@@ -46,7 +47,7 @@ RSpec.describe SolidLoop::Dialects::Gemini do
 
       content = payload[:contents].first
       expect(content[:role]).to eq("model")
-      expect(content[:parts]).to include({ thought: "let me think" })
+      expect(content[:parts]).to include({ thought: true, text: "let me think", thoughtSignature: "sig-1" })
       expect(content[:parts]).to include({ text: "sure" })
       fc = content[:parts].find { |p| p[:functionCall] }
       expect(fc[:functionCall]).to eq(name: "search", args: { "q" => "cats" })
@@ -64,9 +65,19 @@ RSpec.describe SolidLoop::Dialects::Gemini do
       payload = dialect.render_payload(messages: messages)
 
       expect(payload.dig(:contents, 0, :parts, 0)).to eq(
-        thought: "let me think",
+        thought: true,
+        text: "let me think",
         thoughtSignature: "sig-123"
       )
+    end
+
+    it "sends no reasoning part when the message never captured a signature" do
+      messages = [ { role: "assistant", content: "answer", _sl_reasoning: "let me think" } ]
+
+      dialect.apply_reasoning_strategies!(messages, [ :gemini_signed ])
+      payload = dialect.render_payload(messages: messages)
+
+      expect(payload.dig(:contents, 0, :parts)).to eq([ { text: "answer" } ])
     end
 
     it "maps a tool message into a functionResponse user turn" do
@@ -97,12 +108,11 @@ RSpec.describe SolidLoop::Dialects::Gemini do
           {
             "content" => {
               "parts" => [
-                { "thought" => "reasoning" },
+                { "thought" => true, "text" => "reasoning", "thoughtSignature" => "sig-123" },
                 { "text" => "answer" },
                 { "functionCall" => { "name" => "run", "args" => { "x" => 1 } } }
               ]
-            },
-            "thoughtSignature" => "sig-123"
+            }
           }
         ]
       }
@@ -110,7 +120,7 @@ RSpec.describe SolidLoop::Dialects::Gemini do
       res = dialect.extract_message_data(data)
       expect(res[:content]).to eq("answer")
       expect(res[:reasoning]).to eq("reasoning")
-      expect(res[:metadata]).to eq(thought_signature: "sig-123")
+      expect(res[:metadata]).to eq("thought_signature" => "sig-123")
       tc = res[:tool_calls].first
       expect(tc["function"]).to eq("name" => "run", "arguments" => { "x" => 1 }.to_json)
       expect(tc["id"]).to be_present
@@ -149,11 +159,40 @@ RSpec.describe SolidLoop::Dialects::Gemini do
 
     it "surfaces the provider-echoed modelVersion in metadata alongside candidate metadata" do
       data = {
-        "candidates" => [{ "content" => { "parts" => [{ "text" => "hi" }] }, "thoughtSignature" => "sig-9" }],
+        "candidates" => [
+          { "content" => { "parts" => [ { "text" => "hi", "thoughtSignature" => "sig-9" } ] } }
+        ],
         "modelVersion" => "gemini-2.5-pro"
       }
       res = dialect.normalize_response(data)
-      expect(res[:metadata]).to eq(thought_signature: "sig-9", "model" => "gemini-2.5-pro")
+      expect(res[:metadata]).to eq("thought_signature" => "sig-9", "model" => "gemini-2.5-pro")
+    end
+  end
+  describe "reasoning effort" do
+    it "renders an upper-cased thinkingLevel under thinkingConfig" do
+      payload = dialect.render_payload(
+        messages: [ { role: "user", content: "Hi" } ],
+        reasoning_effort: "low"
+      )
+      expect(payload[:generationConfig][:thinkingConfig]).to eq(thinkingLevel: "LOW")
+    end
+
+    it "omits thinkingConfig entirely when no effort is set" do
+      payload = dialect.render_payload(messages: [ { role: "user", content: "Hi" } ])
+      expect(payload[:generationConfig]).not_to have_key(:thinkingConfig)
+    end
+  end
+
+  describe "#apply_reasoning_strategies!" do
+    it "signs the thought by default and drops it when no signature was captured" do
+      signed   = [ { role: "assistant", content: "a", _sl_reasoning: "r", _sl_signature: "sig" } ]
+      unsigned = [ { role: "assistant", content: "a", _sl_reasoning: "r" } ]
+
+      dialect.apply_reasoning_strategies!(signed, nil)
+      dialect.apply_reasoning_strategies!(unsigned, nil)
+
+      expect(signed.first).to eq(role: "assistant", content: "a", thought: "r", thought_signature: "sig")
+      expect(unsigned.first).to eq(role: "assistant", content: "a")
     end
   end
 end

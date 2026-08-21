@@ -50,6 +50,6 @@ A Dialect object must implement the following methods to be compatible with the 
 
 1.  **`completion_url(base_url)`**: Returns the specific API endpoint.
 2.  **`render_payload(universal_payload)`**: (Optional) Transforms the payload before sending.
-3.  **`apply_reasoning_strategies!(messages, strategies)`**: Formats message history according to the [Reasoning Protocol](./reasoning_persistence.md).
+3.  **`apply_reasoning_strategies!(messages, strategies)`**: Formats message history according to the [Reasoning Protocol](../decisions/reasoning_persistence.md). A `strategies` of `nil` means the agent left the choice to the dialect — substitute your own `default_reasoning_strategies`. Return the carry report from `ReasoningPacker.pack_all`; the adapter stamps it onto the message as `metadata["reasoning_carried"]`.
 4.  **`extract_message_data(raw_json)`**: Extracts content and tools from a streaming chunk or partial response.
 5.  **`normalize_response(raw_json)`**: Converts a full API response into the SolidLoop universal format (including token usage and metadata).

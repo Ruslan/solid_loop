@@ -19,7 +19,7 @@
       --sl-bg-color: #0e1621;
       --sl-sidebar-bg: #17212b;
       --sl-hover-bg: #202b36;
-      --sl-border-color: #101921;
+      --sl-border-color: #2c3d4d;
       --sl-text-color: #f5f5f5;
       --sl-muted-text: #7f91a4;
       --sl-msg-in: #182533;
@@ -86,6 +86,17 @@
       overflow: hidden;
     }
 
+    .sl-subject-link {
+      color: var(--sl-muted-text);
+      text-decoration: none;
+      border-bottom: 1px dotted var(--sl-muted-text);
+    }
+
+    .sl-subject-link:hover {
+      color: var(--sl-accent);
+      border-bottom-color: var(--sl-accent);
+    }
+
     .sl-content-area {
       flex: 1;
       overflow-y: auto;
@@ -96,8 +107,8 @@
     .sl-card {
       background-color: var(--sl-sidebar-bg);
       border-radius: var(--sl-radius);
-      padding: 20px;
-      margin-bottom: 20px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
       border: 1px solid var(--sl-border-color);
     }
 
@@ -136,6 +147,62 @@
     .sl-badge--completed, .sl-badge--success { background-color: rgba(49, 181, 69, 0.2); color: var(--sl-success); }
     .sl-badge--failed, .sl-badge--error { background-color: rgba(255, 107, 107, 0.2); color: var(--sl-error); }
     .sl-badge--paused, .sl-badge--frozen { background-color: rgba(133, 77, 14, 0.2); color: #eab308; }
+
+    /* Event families — every event badge used to be the same blue, so
+       llm_completion and mcp_initialize looked like the same kind of thing.
+       LLM traffic is violet, MCP tool invocations are teal, and the MCP
+       lifecycle chatter (initialize / list_tools / list_prompts) is a quiet
+       outline so it recedes behind the calls that actually do work. */
+    .sl-badge--llm { background-color: rgba(167, 139, 250, 0.18); color: #a78bfa; }
+    .sl-badge--mcp { background-color: rgba(45, 212, 191, 0.18); color: #2dd4bf; }
+    .sl-badge--mcp-meta {
+      background-color: transparent;
+      color: var(--sl-muted-text);
+      border: 1px solid var(--sl-border-color);
+      padding: 3px 7px;
+    }
+
+    /* HTTP / wire outcome */
+    .sl-badge--http-ok { background-color: rgba(49, 181, 69, 0.15); color: var(--sl-success); }
+    .sl-badge--http-warn { background-color: rgba(241, 196, 15, 0.2); color: var(--sl-pending); }
+    .sl-badge--http-error { background-color: rgba(255, 107, 107, 0.2); color: var(--sl-error); }
+
+    /* Metric cells — durations, tokens, counts. Tabular figures so a column of
+       numbers aligns and an outlier is spottable by shape alone; severity
+       colours are applied by the duration/idle thresholds in MetricsHelper. */
+    .sl-metric {
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum";
+      white-space: nowrap;
+    }
+
+    .sl-metric--warn { color: var(--sl-pending); }
+    .sl-metric--slow { color: var(--sl-error); font-weight: 600; }
+    .sl-metric--blank { color: var(--sl-muted-text); }
+
+    .sl-metric__sub {
+      display: block;
+      margin-top: 2px;
+      font-size: 0.8em;
+      color: var(--sl-muted-text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Long opaque identifiers (MCP session ids) — truncated, with the full
+       value one click away instead of eating half the table width. */
+    .sl-copyable {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sl-copyable__text {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      color: var(--sl-text-color);
+    }
+
+    .sl-copyable__btn { flex-shrink: 0; }
 
     .sl-badge--live {
       background-color: rgba(255, 107, 107, 0.2);
@@ -207,10 +274,9 @@
     .sl-json {
       font-family: monospace;
       font-size: 0.85rem;
-      white-space: pre-wrap;
       word-break: break-word;
       background: var(--sl-bg-color);
-      padding: 10px;
+      padding: 8px 10px;
       border-radius: 6px;
       border: 1px solid var(--sl-border-color);
     }
@@ -295,44 +361,89 @@
     
     .sl-message__header {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
+      gap: 8px;
+      margin-bottom: 6px;
     }
-    
+
     .sl-message__role {
       text-transform: uppercase;
-      font-size: 0.85em;
+      font-size: 0.75em;
+      letter-spacing: 0.06em;
       color: var(--sl-muted-text);
     }
-    
+
+    .sl-message__model {
+      font-weight: normal;
+      font-size: 0.75em;
+    }
+
+    /* Pushes the timestamp to the right without a space-between that would
+       strand the model badge in the middle of the row. */
     .sl-message__time {
-      font-size: 0.8em;
+      margin-left: auto;
+      font-size: 0.75em;
       color: var(--sl-muted-text);
     }
-    
+
+    .sl-message__body {
+      margin: 0;
+      font-family: inherit;
+      font-size: inherit;
+    }
+
     .sl-message__tools {
-      margin-top: 10px;
-      color: var(--sl-pending);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-top: 8px;
     }
-    
-    .sl-message__reasoning {
-      margin-top: 10px;
-      padding-left: 10px;
-      border-left: 2px solid var(--sl-border-color);
+
+    .sl-message__tools-label {
+      text-transform: uppercase;
+      font-size: 0.7em;
+      letter-spacing: 0.06em;
       color: var(--sl-muted-text);
     }
-    
+
+    .sl-badge__link { color: inherit; text-decoration: none; }
+
+    /* Collapsed by default: reasoning is routinely thousands of characters and
+       used to push the metrics off-screen on every single turn. */
+    .sl-message__reasoning {
+      margin-top: 8px;
+      padding-left: 8px;
+      border-left: 2px solid var(--sl-accent);
+      color: var(--sl-muted-text);
+    }
+
+    .sl-message__reasoning-toggle {
+      cursor: pointer;
+      font-size: 0.8em;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      user-select: none;
+    }
+
+    .sl-message__reasoning-toggle:hover { color: var(--sl-text-color); }
+    .sl-message__reasoning pre { margin: 6px 0 0; }
+
+    .sl-message__cached { color: var(--sl-success); }
+
     .sl-message__footer {
-      margin-top: 10px;
-      padding-top: 8px;
+      margin-top: 8px;
+      padding-top: 6px;
       border-top: 1px solid var(--sl-border-color);
       display: flex;
       flex-wrap: wrap;
-      gap: 15px;
-      font-size: 0.8em;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.75em;
       color: var(--sl-muted-text);
     }
+
+    .sl-message__footer-item--end { margin-left: auto; }
     
     .sl-message__footer-item {
       display: flex;

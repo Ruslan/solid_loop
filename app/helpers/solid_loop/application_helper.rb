@@ -93,7 +93,10 @@ module SolidLoop
       label = resolved[:label].presence || "#{loop.subject_type} ##{loop.subject_id}"
       url = sl_safe_subject_url(resolved[:url])
 
-      url ? link_to(label, url) : label
+      # Without an explicit class the anchor takes the browser's default link
+      # blue, which is nearly unreadable on the dark admin background — and the
+      # muted colour set on the wrapping element does not cascade into an <a>.
+      url ? link_to(label, url, class: "sl-subject-link") : label
     end
 
     private

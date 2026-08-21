@@ -1,3 +1,7 @@
+<div class="sl-page-header">
+  <h2>MCP Sessions</h2>
+</div>
+
 <div class="sl-card">
   <%= form_with url: mcp_sessions_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
     <div style="display: flex; align-items: center; gap: 8px;">
@@ -20,7 +24,10 @@
     <tr>
       <th class="sl-table__th">ID</th>
       <th class="sl-table__th">MCP Name</th>
+      <th class="sl-table__th">Loop</th>
       <th class="sl-table__th">Transport</th>
+      <th class="sl-table__th">Tools</th>
+      <th class="sl-table__th" title="A session is reusable only while its loop can still run">State</th>
       <th class="sl-table__th">Session ID</th>
       <th class="sl-table__th">Created At</th>
       <th class="sl-table__th"></th>
@@ -28,11 +35,42 @@
   </thead>
   <tbody>
     <% @mcp_sessions.each do |session| %>
+      <%
+        loop_status = @loop_statuses[session.loop_id]
+        # "Usable" = the owning loop is not terminal. A completed/failed loop is
+        # never resumed, so its session id will never be sent again — the row is
+        # history. Everything still init/queued/running/paused will reuse this
+        # exact session on its next tool call.
+        usable = SolidLoop::Loop::STOPPABLE_STATUSES.include?(loop_status)
+        tool_count = @tool_counts[session.id].to_i
+      %>
       <tr>
         <td class="sl-table__td"><%= session.id %></td>
-        <td class="sl-table__td"><%= session.mcp_name %></td>
+        <td class="sl-table__td"><strong><%= session.mcp_name %></strong></td>
+        <td class="sl-table__td">
+          <% if session.loop_id %>
+            <%= link_to "##{session.loop_id}", loop_path(session.loop_id) %>
+            <% if loop_status %>
+              <span class="sl-metric__sub"><%= loop_status.upcase %></span>
+            <% end %>
+          <% end %>
+        </td>
         <td class="sl-table__td"><%= session.transport_kind %></td>
-        <td class="sl-table__td"><%= session.session_id %></td>
+        <td class="sl-table__td">
+          <% if tool_count.positive? %>
+            <span class="sl-metric"><%= tool_count %></span>
+          <% else %>
+            <span class="sl-metric sl-metric--blank" title="No tools were discovered for this session">none</span>
+          <% end %>
+        </td>
+        <td class="sl-table__td">
+          <% if usable %>
+            <span class="sl-badge sl-badge--success" title="Loop <%= loop_status %> — this session is still reused for tool calls">LIVE</span>
+          <% else %>
+            <span class="sl-badge sl-badge--mcp-meta" title="Loop <%= loop_status || "missing" %> — the session will not be used again">CLOSED</span>
+          <% end %>
+        </td>
+        <td class="sl-table__td"><%= sl_copyable_id(session.session_id) %></td>
         <td class="sl-table__td"><%= session.created_at.strftime("%Y-%m-%d %H:%M") %></td>
         <td class="sl-table__td" style="text-align: right; white-space: nowrap;">
           <%= link_to "Inspector", inspector_mcp_session_path(session), class: "sl-btn sl-btn--small sl-btn--primary" %>

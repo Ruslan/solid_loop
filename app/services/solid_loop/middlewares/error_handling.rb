@@ -32,7 +32,11 @@ module SolidLoop
       end
 
       def handle_exception(env, e)
-        error_msg = "#{e.class}: #{e.message}"
+        # Redacted BEFORE it is persisted: `loop.error_message` is surfaced in the
+        # admin UI and by hosts' own APIs, and a Faraday error message embeds the
+        # request URL — which carries the API key for the Gemini dialect
+        # (`?key=…`). Same rule set as the wire log. See SolidLoop::Redaction.
+        error_msg = SolidLoop::Redaction.redact_credentials("#{e.class}: #{e.message}")
         Rails.logger.error "ERROR IN MIDDLEWARE CHAIN: #{error_msg}\n#{e.backtrace.take(10).join("\n")}"
 
         if e.is_a?(SolidLoop::CancellationError)

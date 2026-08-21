@@ -13,7 +13,7 @@ Follow the repository testing commands from `README.md`.
 If you change application code, check changed-line coverage before closing the task.
 
 - Coverage workflow doc: `docs/contributing/coverage.md`
-- Coverage task: `lib/tasks/coverage.rake`
+- Coverage task: `tasks/coverage.rake`
 - Coverage artifact: `coverage/coverage.json`
 
 ## Agent Guidance

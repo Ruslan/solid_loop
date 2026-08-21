@@ -131,6 +131,50 @@ RSpec.describe "TestAgent full loop with Gemini dialect and MCP tools", type: :i
       first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
       expect(first_assistant.reasoning_content).to eq("I need to list files first to understand the workspace.")
     end
+
+    it "stores the thought signature and replays the signed thought part verbatim" do
+      llm.prepend_answer(/Do the task/, {
+        reasoning:  "I need to list files first.",
+        thought_signature: "sig-round-trip",
+        content:    "Let me check what's here.",
+        tool_calls: [tc("fc_r1", "list_files", {})]
+      })
+      llm.prepend_answer(/input\.txt/, { content: "Done." })
+
+      loop_record = TestAgent.start!(
+        subject: nil, message: "Do the task",
+        dialect: "gemini", streaming: false,
+        api_token: api_token, base_url: llm_url, model: model
+      )
+      loop_record.reload
+
+      expect(loop_record.error_message).to be_nil
+      first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
+      expect(first_assistant.metadata["thought_signature"]).to eq("sig-round-trip")
+
+      model_turn = llm.requests.last["contents"].find { |c| c["role"] == "model" }
+      expect(model_turn["parts"]).to include(
+        "thought" => true, "text" => "I need to list files first.", "thoughtSignature" => "sig-round-trip"
+      )
+      expect(llm.requests.last.to_json).not_to include("<think>")
+    end
+
+    it "sends no thought part for a turn whose signature was never captured" do
+      llm.prepend_answer(/Do the task/, {
+        reasoning:  "unsigned thinking",
+        content:    "Let me check what's here.",
+        tool_calls: [tc("fc_r1", "list_files", {})]
+      })
+      llm.prepend_answer(/input\.txt/, { content: "Done." })
+
+      TestAgent.start!(
+        subject: nil, message: "Do the task",
+        dialect: "gemini", streaming: false,
+        api_token: api_token, base_url: llm_url, model: model
+      )
+
+      expect(llm.requests.last.to_json).not_to include("unsigned thinking")
+    end
   end
 
   private

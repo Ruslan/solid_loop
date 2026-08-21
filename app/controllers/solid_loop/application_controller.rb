@@ -2,6 +2,12 @@ module SolidLoop
   class ApplicationController < ActionController::Base
     layout "solid_loop/admin"
 
+    # `SolidLoop::ApplicationHelper` is picked up by Rails' name convention
+    # (ApplicationController -> ApplicationHelper); anything else has to be
+    # declared, because an isolated engine's `app/helpers` is not added to the
+    # host application's helpers path.
+    helper SolidLoop::MetricsHelper
+
     private
 
     def paginate(scope, per_page: 50)

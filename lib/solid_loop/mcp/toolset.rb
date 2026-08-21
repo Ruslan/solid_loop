@@ -121,6 +121,28 @@ module SolidLoop
           name.to_s.demodulize.underscore
         end
 
+        # The version reported in `initialize` -> serverInfo.version. Defaults to
+        # the GEM's version, which is almost never what a host means: semantically
+        # this is the version of YOUR MCP server, and leaking the transport's
+        # version tells clients nothing while exposing an internal detail.
+        #
+        #   class SearchTools < SolidLoop::Mcp::Toolset
+        #     server_name    "search"
+        #     server_version "1.0.0"
+        #   end
+        def server_version(value = nil)
+          @server_version = value.to_s if value
+
+          klass = self
+          while klass.respond_to?(:own_tools)
+            explicit = klass.instance_variable_get(:@server_version)
+            return explicit if explicit
+            klass = klass.superclass
+          end
+
+          SolidLoop::VERSION
+        end
+
         def tool(tool_name, description:, input_schema:, &block)
           raise ArgumentError, "tool '#{tool_name}' requires a block" unless block
 
@@ -178,6 +200,10 @@ module SolidLoop
         body =
           case request["method"]
           when "initialize"   then handle_initialize(request, context) { |sid| session_id = sid }
+          # Base-protocol liveness check: either party may send it at any time and
+          # the responder MUST reply promptly with an empty result. Answering
+          # "method not found" makes well-behaved clients treat the server as dead.
+          when "ping"         then success_envelope(request, {})
           when "tools/list"   then success_envelope(request, "tools" => tool_specs)
           when "tools/call"   then handle_tools_call(request, context)
           when "prompts/list" then success_envelope(request, "prompts" => prompt_specs)
@@ -201,6 +227,93 @@ module SolidLoop
         nil
       end
 
+      # --- Dynamic catalogs -----------------------------------------------------
+      #
+      # The `tool` / `prompt` DSL registers at class-load time, which is wrong for
+      # a host whose catalog lives in the database and changes without a deploy.
+      # These four instance methods are the seam: they default to the static DSL,
+      # and overriding them serves the catalog from anywhere. They are consulted
+      # on EVERY request (list, get, call) and by `capabilities`, so a prompt row
+      # added a second ago is advertised on the next `prompts/list`.
+      #
+      # Build entries with the same Structs the DSL uses:
+      #
+      #   def available_prompts
+      #     SavedPrompt.active.each_with_object({}) do |row, acc|
+      #       acc[row.name] = PromptDefinition.new(
+      #         name: row.name, description: row.description, arguments: row.arguments,
+      #         handler: ->(args, _ctx) { format(row.body, args) }
+      #       )
+      #     end
+      #   end
+      #
+      # Must be TOTAL: `capabilities` calls `available_prompts` during
+      # `initialize`, so a raising override fails the handshake, not one request.
+      # Keys are String names; return {} for "none".
+      def available_tools
+        self.class.tools
+      end
+
+      def find_tool(name)
+        available_tools[name.to_s]
+      end
+
+      def available_prompts
+        self.class.prompts
+      end
+
+      def find_prompt(name)
+        available_prompts[name.to_s]
+      end
+
+      # --- Public extension contract -------------------------------------------
+      #
+      # `deliver` is the documented override point ("the toolset IS the
+      # transport"), so the envelope builders an override needs to answer a
+      # request are PUBLIC API and covered by the gem's compatibility promise.
+      # They were private, which forced every override to reach through `send` or
+      # to depend on private methods that a patch release could rename.
+      #
+      #   def deliver(payload, session_id: nil, context: nil)
+      #     request = json_boundary(payload)
+      #     return super unless request["method"] == "resources/list"
+      #
+      #     Result.new(body: success_envelope(request, "resources" => []),
+      #                session_id: session_id, raw_request: payload,
+      #                raw_response: nil, status: 200)
+      #   end
+
+      def success_envelope(request, result)
+        { "jsonrpc" => "2.0", "id" => request["id"], "result" => result }
+      end
+
+      def error_envelope(request, code, message)
+        { "jsonrpc" => "2.0", "id" => request["id"], "error" => { "code" => code, "message" => message } }
+      end
+
+      # Round-trips through JSON so symbol keys, Time, BigDecimal and friends
+      # arrive at the client exactly as a remote transport would deliver them —
+      # in-process and HTTP behavior cannot drift.
+      def json_boundary(value)
+        JSON.parse(JSON.generate(value))
+      end
+
+      # Wraps a handler's return value in MCP result shape: a Hash becomes both
+      # `structuredContent` and its serialized text twin, anything else becomes a
+      # single text block.
+      def tool_result(value)
+        case value
+        when Hash
+          structured = json_boundary(value)
+          {
+            "content"           => [ { "type" => "text", "text" => JSON.generate(structured) } ],
+            "structuredContent" => structured
+          }
+        else
+          { "content" => [ { "type" => "text", "text" => value.to_s } ] }
+        end
+      end
+
       private
 
       def handle_initialize(request, context)
@@ -209,19 +322,19 @@ module SolidLoop
         success_envelope(request,
           "protocolVersion" => "2024-11-05",
           "capabilities"    => capabilities,
-          "serverInfo"      => { "name" => self.class.server_name, "version" => SolidLoop::VERSION })
+          "serverInfo"      => { "name" => self.class.server_name, "version" => self.class.server_version })
       end
 
       # prompts is advertised only when prompts are actually declared.
       def capabilities
         caps = { "tools" => {} }
-        caps["prompts"] = {} if self.class.prompts.any?
+        caps["prompts"] = {} if available_prompts.any?
         caps
       end
 
       def handle_tools_call(request, context)
         params     = request["params"] || {}
-        definition = self.class.tools[params["name"].to_s]
+        definition = find_tool(params["name"])
         return error_envelope(request, -32602, "Unknown tool: #{params['name']}") unless definition
 
         arguments = params["arguments"] || {}
@@ -268,7 +381,7 @@ module SolidLoop
       # exceptions become a -32603 protocol error instead of propagating.
       def handle_prompts_get(request, context)
         params     = request["params"] || {}
-        definition = self.class.prompts[params["name"].to_s]
+        definition = find_prompt(params["name"])
         return error_envelope(request, -32602, "Unknown prompt: #{params['name']}") unless definition
 
         arguments = params["arguments"] || {}
@@ -301,7 +414,7 @@ module SolidLoop
       end
 
       def prompt_specs
-        self.class.prompts.values.map do |p|
+        available_prompts.values.map do |p|
           spec = { "name" => p.name, "description" => p.description }
           spec["arguments"] = json_boundary(p.arguments) if p.arguments.any?
           spec
@@ -309,38 +422,13 @@ module SolidLoop
       end
 
       def tool_specs
-        self.class.tools.values.map do |t|
+        available_tools.values.map do |t|
           {
             "name"        => t.name,
             "description" => t.description,
             "inputSchema" => json_boundary(t.input_schema)
           }
         end
-      end
-
-      def tool_result(value)
-        case value
-        when Hash
-          structured = json_boundary(value)
-          {
-            "content"           => [ { "type" => "text", "text" => JSON.generate(structured) } ],
-            "structuredContent" => structured
-          }
-        else
-          { "content" => [ { "type" => "text", "text" => value.to_s } ] }
-        end
-      end
-
-      def success_envelope(request, result)
-        { "jsonrpc" => "2.0", "id" => request["id"], "result" => result }
-      end
-
-      def error_envelope(request, code, message)
-        { "jsonrpc" => "2.0", "id" => request["id"], "error" => { "code" => code, "message" => message } }
-      end
-
-      def json_boundary(value)
-        JSON.parse(JSON.generate(value))
       end
     end
   end

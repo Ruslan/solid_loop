@@ -35,8 +35,11 @@ class StreamingLlmEmulator
     @answers.clear
   end
 
-  def set_error_response(status, body)
-    @forced_error_response = { status: status, body: body }
+  # Serve +times+ consecutive error responses before falling back to the normal
+  # answer matching. Defaults to one shot; pass a larger count to outlast the
+  # adapter's transient-error retries (SolidLoop.config.llm_retries).
+  def set_error_response(status, body, times: 1)
+    @forced_error_response = { status: status, body: body, times: times }
   end
 
   # Convenience: configure a standard 4-turn tool-use benchmark flow.
@@ -85,7 +88,8 @@ class StreamingLlmEmulator
 
         if @forced_error_response
           error_response = @forced_error_response
-          @forced_error_response = nil
+          error_response[:times] -= 1
+          @forced_error_response = nil unless error_response[:times].positive?
           return build_error_response(error_response[:status], error_response[:body])
         end
 

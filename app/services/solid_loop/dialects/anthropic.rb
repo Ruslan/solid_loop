@@ -3,6 +3,16 @@
 module SolidLoop
   module Dialects
     class Anthropic
+      # Anthropic REQUIRES max_tokens on every request (unlike the OpenAI
+      # dialect, where an absent key lets the provider pick), so this dialect
+      # must supply one when the agent did not. 64k matches the recommended
+      # default for STREAMING requests, which is what SolidLoop does by default
+      # (`Base#streaming?` is true) — a low cap truncates a turn mid-`tool_use`,
+      # which costs a whole agent step, not just a sentence. Current Claude
+      # models accept up to 128k output tokens; override per agent via
+      # `Base#max_tokens` when you want a tighter ceiling.
+      DEFAULT_MAX_TOKENS = 64_000
+
       def completion_url(base_url)
         base_url.to_s.gsub(/\/+$/, "") + "/v1/messages"
       end
@@ -13,13 +23,23 @@ module SolidLoop
         h
       end
 
-      def apply_reasoning_strategies!(messages, strategies)
-        return unless messages.is_a?(Array)
+      # Anthropic's native shape is a `thinking` content block carrying the
+      # signature the server issued with it. That signature is the whole point:
+      # Anthropic verifies it, so a replayed thought is provably the model's own
+      # and does not have to be re-billed as ordinary text in the body. Messages
+      # with no captured signature (anything written before this dialect started
+      # storing one) send no reasoning rather than a block that would 400.
+      def default_reasoning_strategies
+        [ :anthropic_signed ]
+      end
 
-        filtered = strategies.reject { |s| s == :gemini_signed }
-        messages.each do |msg|
-          SolidLoop::Dialects::ReasoningPacker.pack(msg, filtered)
-        end
+      def apply_reasoning_strategies!(messages, strategies)
+        return SolidLoop::Dialects::ReasoningPacker.empty_report unless messages.is_a?(Array)
+
+        strategies = default_reasoning_strategies if strategies.nil?
+
+        filtered = Array(strategies).reject { |s| s == :gemini_signed }
+        SolidLoop::Dialects::ReasoningPacker.pack_all(messages, filtered)
       end
 
       def render_payload(payload)
@@ -31,12 +51,18 @@ module SolidLoop
 
         anthropic_payload = {
           model:      payload[:model],
-          max_tokens: payload[:max_tokens] || 8096,
+          max_tokens: payload[:max_tokens] || DEFAULT_MAX_TOKENS,
           messages:   merge_tool_results(non_system.map { |m| map_message(m) })
         }.compact
 
         anthropic_payload[:system]      = system_msg[:content] if system_msg
         anthropic_payload[:temperature] = payload[:temperature] if payload[:temperature]
+
+        # Anthropic nests the effort level inside output_config rather than
+        # taking a top-level parameter the way OpenAI-compatible endpoints do.
+        if payload[:reasoning_effort].present?
+          anthropic_payload[:output_config] = { effort: payload[:reasoning_effort].to_s }
+        end
 
         if payload[:tools]&.any?
           anthropic_payload[:tools] = payload[:tools].map { |t| map_tool(t) }
@@ -55,7 +81,10 @@ module SolidLoop
         {
           content:    text_block&.dig("text"),
           reasoning:  thinking_block&.dig("thinking"),
-          tool_calls: map_tool_calls(tool_blocks)
+          tool_calls: map_tool_calls(tool_blocks),
+          # Kept under the same metadata key the Gemini dialect uses, so
+          # MessageBuilding has one place to read a signature from.
+          metadata:   { "thought_signature" => thinking_block&.dig("signature") }.compact
         }
       end
 
@@ -74,7 +103,7 @@ module SolidLoop
           reasoning:  res[:reasoning],
           tool_calls: res[:tool_calls],
           usage:      usage_data,
-          metadata:   { "model" => data["model"].presence }.compact
+          metadata:   res[:metadata].merge({ "model" => data["model"].presence }.compact)
         }
       end
 
@@ -94,8 +123,12 @@ module SolidLoop
           }
         when "assistant"
           content = []
-          content << { type: "thinking", thinking: m[:_sl_reasoning] } if m[:_sl_reasoning].present?
-          content << { type: "text", text: m[:content] }               if m[:content].present?
+          # The thinking block must come first, and must carry its signature —
+          # the packer only sets the pair together (see ReasoningPacker).
+          if m[:thinking].present?
+            content << { type: "thinking", thinking: m[:thinking], signature: m[:thinking_signature] }
+          end
+          content << { type: "text", text: m[:content] } if m[:content].present?
 
           if m[:tool_calls].present?
             m[:tool_calls].each do |tc|

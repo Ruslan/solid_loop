@@ -66,8 +66,22 @@
           %>"><%= message.role.upcase %></span>
         </td>
         <td class="sl-table__td"><%= message.metadata&.dig("model").presence || "—" %></td>
-        <td class="sl-table__td">P<%= message.tokens_prompt %>+C<%= message.tokens_completion %></td>
-        <td class="sl-table__td"><%= sl_money(message.cost) %></td>
+        <td class="sl-table__td">
+          <%# `tokens_total` is the persisted figure the loop's budget is checked
+              against; the in/out split is the detail, so it goes underneath
+              rather than being the only thing shown ("P0+C0" told you nothing).
+              A message still being streamed has its completion tokens written by
+              `trigger_content_append` but no total yet, so fall back to the sum
+              rather than printing "—" next to a non-zero breakdown. %>
+          <% total = message.tokens_total.to_i.positive? ? message.tokens_total.to_i : message.tokens_prompt.to_i + message.tokens_completion.to_i %>
+          <span class="sl-metric"><%= sl_tokens(total) %></span>
+          <% if message.tokens_prompt.to_i.positive? || message.tokens_completion.to_i.positive? %>
+            <span class="sl-metric__sub">
+              in <%= number_with_delimiter(message.tokens_prompt.to_i) %> · out <%= number_with_delimiter(message.tokens_completion.to_i) %><%= " · cached #{number_with_delimiter(message.tokens_prompt_cached.to_i)}" if message.tokens_prompt_cached.to_i.positive? %>
+            </span>
+          <% end %>
+        </td>
+        <td class="sl-table__td"><span class="sl-metric <%= "sl-metric--blank" unless message.cost.to_f.positive? %>"><%= sl_money(message.cost) %></span></td>
         <td class="sl-table__td"><%= message.created_at.strftime("%Y-%m-%d %H:%M") %></td>
         <td class="sl-table__td" style="text-align: right;">
           <%= link_to "View", message_path(message), class: "sl-btn sl-btn--small" %>

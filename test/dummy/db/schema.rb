@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_15_161906) do
+ActiveRecord::Schema[8.1].define(version: 2026_08_19_080232) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -31,6 +31,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_15_161906) do
     t.string "tool_call_id"
     t.datetime "updated_at", null: false
     t.string "url"
+    t.index ["created_at"], name: "index_solid_loop_events_on_created_at"
     t.index ["eventable_type", "eventable_id"], name: "index_solid_loop_events_on_eventable"
     t.index ["loop_id"], name: "index_solid_loop_events_on_loop_id"
     t.index ["message_id"], name: "index_solid_loop_events_on_message_id"
@@ -79,6 +80,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_15_161906) do
     t.string "session_id", null: false
     t.datetime "terminated_at"
     t.datetime "updated_at", null: false
+    t.index ["created_at"], name: "index_solid_loop_mcp_inbound_sessions_on_created_at"
     t.index ["mount_key", "session_id"], name: "index_solid_loop_mcp_inbound_sessions_on_mount_and_session"
     t.index ["server_name"], name: "index_solid_loop_mcp_inbound_sessions_on_server_name"
     t.index ["session_id"], name: "index_solid_loop_mcp_inbound_sessions_on_session_id", unique: true

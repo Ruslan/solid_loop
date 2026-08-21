@@ -184,6 +184,78 @@ Semantics:
 - Toolsets are stateless by default (`session_id` = nil → synthetic). A toolset
   may override `on_initialize(params, context)` to mint and later receive a
   real session id.
+- **`serverInfo.version`** defaults to the gem's version, which is rarely what a
+  mounted server means — semantically it is the version of *your* MCP server.
+  Declare it next to the name:
+
+  ```ruby
+  class SearchTools < SolidLoop::Mcp::Toolset
+    server_name    "search"
+    server_version "1.0.0"
+  end
+  ```
+
+- **`ping`** is answered out of the box with an empty result, as the base
+  protocol requires. Unknown methods still get `-32601`.
+- **Error codes** follow the MCP specification, which prescribes **`-32602`**
+  (invalid params) for an unknown tool or prompt on `tools/call` / `prompts/get`
+  — not `-32601`. `-32601` is reserved for an unknown *method*.
+
+### Dynamic tool and prompt catalogs
+
+The `tool` / `prompt` DSL registers at class-load time. A host whose catalog
+lives in the database and changes without a deploy overrides four instance
+methods instead — they default to the DSL and are consulted on every request
+(and by `capabilities`), so a row added a second ago is advertised on the next
+`prompts/list`:
+
+| Method | Default | Used by |
+| --- | --- | --- |
+| `available_tools` | `self.class.tools` | `tools/list` |
+| `find_tool(name)` | lookup in `available_tools` | `tools/call` |
+| `available_prompts` | `self.class.prompts` | `prompts/list`, `capabilities` |
+| `find_prompt(name)` | lookup in `available_prompts` | `prompts/get` |
+
+```ruby
+class SearchTools < SolidLoop::Mcp::Toolset
+  def available_prompts
+    SavedPrompt.active.each_with_object({}) do |row, acc|
+      acc[row.name] = PromptDefinition.new(
+        name: row.name, description: row.description, arguments: row.arguments,
+        handler: ->(args, _ctx) { format(row.body, args) }
+      )
+    end
+  end
+end
+```
+
+Return `{}` for "none", and keep the override **total**: `capabilities` calls
+`available_prompts` during `initialize`, so a raising override fails the
+handshake rather than one request.
+
+### Overriding `deliver`
+
+`deliver` is the documented seam for answering a method the gem does not model.
+The envelope builders it needs are **public API** and covered by the
+compatibility promise: `success_envelope(request, result)`,
+`error_envelope(request, code, message)`, `json_boundary(value)` and
+`tool_result(value)`.
+
+```ruby
+def deliver(payload, session_id: nil, context: nil)
+  request = json_boundary(payload)
+  return super unless request["method"] == "resources/list"
+
+  SolidLoop::Mcp::Result.new(
+    body: success_envelope(request, "resources" => []),
+    session_id: session_id, raw_request: payload, raw_response: nil, status: 200
+  )
+end
+```
+
+Prefer the dynamic-catalog hooks above when the need is "my prompts/tools come
+from somewhere else" — overriding `deliver` for that intercepts the protocol to
+solve a catalog problem, and has to be re-checked against every gem upgrade.
 - **Transactions:** the block runs on the caller's thread and shares the job's
   ActiveRecord connection. That makes a tool atomic with SolidLoop's own writes
   — and makes `transaction do ... end` inside a tool a *nested* transaction.

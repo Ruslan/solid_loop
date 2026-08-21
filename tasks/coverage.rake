@@ -1,19 +1,21 @@
 require "json"
 
-namespace :coverage do
+# NOT under lib/tasks/ on purpose. `Rails::Engine` auto-loads every
+# lib/tasks/**/*.rake into the HOST application's Rake, which for a dev-only
+# task means: a `coverage:report` in the host is MERGED with this one (Rake
+# concatenates same-named tasks, so both bodies run), and the constants below
+# — a `namespace` block is not a Ruby module, so they landed in `Object` —
+# collide with the host's own. Loaded explicitly by this gem's Rakefile instead,
+# and excluded from the packaged gem. See docs/contributing/coverage.md.
+module SolidLoopDev
   GROUPS = %w[
     app/controllers app/models app/services app/helpers
     app/jobs app/mailers app/queries app/channels
     app/concerns app/views
   ].freeze
 
-  desc "Parse coverage/coverage.json and print summary. Args: sort (worst|partial|uncovered|full), filter, git (staged|head|branch)"
-  task :report, [:sort, :filter, :git] do |_t, args|
-    CoverageReporter.report(args)
-  end
-
   class CoverageReporter
-    COVERAGE_PATH = File.expand_path("../../coverage/coverage.json", __dir__)
+    COVERAGE_PATH = File.expand_path("../coverage/coverage.json", __dir__)
 
     def self.report(args)
       new(args).report
@@ -202,5 +204,12 @@ namespace :coverage do
       end
       result
     end
+  end
+end
+
+namespace :coverage do
+  desc "Parse coverage/coverage.json and print summary. Args: sort (worst|partial|uncovered|full), filter, git (staged|head|branch)"
+  task :report, [ :sort, :filter, :git ] do |_t, args|
+    SolidLoopDev::CoverageReporter.report(args)
   end
 end

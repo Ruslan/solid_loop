@@ -11,15 +11,27 @@ module SolidLoop
         api_token.present? ? { "Authorization" => "Bearer #{api_token}" } : {}
       end
 
+      # The Chat Completions schema has a slot for this — `reasoning_content` on
+      # the assistant message, the mirror of the field the server answers with —
+      # so use it rather than welding `<think>` into the body. Measured against
+      # vLLM's /tokenize on the Qwen3 template, the same six-message
+      # conversation costs 1438 prompt tokens welded and 108 in the field; the
+      # template drops the field from history, which is what Qwen3's own
+      # guidance asks for. Hosts whose provider strips the field can set
+      # `reasoning_strategies` back to `[:xml]`.
+      def default_reasoning_strategies
+        [ "reasoning_content" ]
+      end
+
       def apply_reasoning_strategies!(messages, strategies)
-        return unless messages.is_a?(Array)
+        return SolidLoop::Dialects::ReasoningPacker.empty_report unless messages.is_a?(Array)
+
+        strategies = default_reasoning_strategies if strategies.nil?
 
         # OpenAI filter: remove Gemini-specific strategies, allow XML and string fields
-        filtered = strategies.reject { |s| s == :gemini_signed }
+        filtered = Array(strategies).reject { |s| s == :gemini_signed }
 
-        messages.each do |msg|
-          SolidLoop::Dialects::ReasoningPacker.pack(msg, filtered)
-        end
+        SolidLoop::Dialects::ReasoningPacker.pack_all(messages, filtered)
       end
 
       def extract_message_data(data)

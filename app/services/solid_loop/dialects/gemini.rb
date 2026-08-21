@@ -16,7 +16,11 @@ module SolidLoop
           contents: payload[:messages].map { |m| map_message(m) },
           generationConfig: {
             temperature: payload[:temperature],
-            maxOutputTokens: payload[:max_tokens]
+            maxOutputTokens: payload[:max_tokens],
+            # Gemini 3+ takes a discrete thinkingLevel, upper-cased, nested under
+            # thinkingConfig. (Gemini 2.5 instead takes a numeric thinkingBudget,
+            # and the two are mutually exclusive — sending both is a 400.)
+            thinkingConfig: thinking_config(payload)
           }.compact
         }
         if payload[:tools]&.any?
@@ -25,32 +29,68 @@ module SolidLoop
         gemini_payload
       end
 
-      def apply_reasoning_strategies!(messages, strategies)
-        return unless messages.is_a?(Array)
+      def thinking_config(payload)
+        return nil if payload[:reasoning_effort].blank?
 
-        # Gemini filter: only keep gemini-specific and universal XML strategies
-        filtered = strategies.select { |s| [:gemini_signed, :xml, :xml!].include?(s) }
-
-        messages.each do |msg|
-          SolidLoop::Dialects::ReasoningPacker.pack(msg, filtered)
-        end
+        { thinkingLevel: payload[:reasoning_effort].to_s.upcase }
       end
 
+      # `:gemini_signed` is the shape this API wants: a `thought` part carrying
+      # the `thoughtSignature` Gemini issued with it. Messages with no captured
+      # signature send no reasoning rather than an unsigned part Gemini cannot
+      # replay.
+      def default_reasoning_strategies
+        [ :gemini_signed ]
+      end
+
+      def apply_reasoning_strategies!(messages, strategies)
+        return SolidLoop::Dialects::ReasoningPacker.empty_report unless messages.is_a?(Array)
+
+        strategies = default_reasoning_strategies if strategies.nil?
+
+        # Gemini filter: only keep gemini-specific and universal XML strategies
+        filtered = Array(strategies).select { |s| [ :gemini_signed, :xml, :xml! ].include?(s) }
+
+        SolidLoop::Dialects::ReasoningPacker.pack_all(messages, filtered)
+      end
+
+      # `thought` on a Part is a BOOLEAN flag, not the text: a thought part is
+      # `{ "thought" => true, "text" => "..." }`, and its text lives in the same
+      # `text` key an ordinary answer uses. Reading `part["thought"]` as the
+      # reasoning yields `true`, and taking the first part with a `text` yields
+      # the thought summary as the visible answer — the reasoning and the reply
+      # swap places. Thought parts are therefore filtered out before the answer
+      # is read, and only their `text` is collected as reasoning.
       def extract_message_data(data)
         candidate = data.dig("candidates", 0) || {}
         content_obj = candidate.dig("content") || {}
         parts = content_obj.dig("parts") || []
 
-        text_part = parts.find { |p| p["text"].present? }
-        thought_part = parts.find { |p| p["thought"].present? }
+        thought_parts, answer_parts = parts.partition { |p| p["thought"] }
+        text_part = answer_parts.find { |p| p["text"].present? }
         tool_calls_part = parts.select { |p| p["functionCall"].present? }
+        reasoning = thought_parts.filter_map { |p| p["text"].presence }.join
 
         {
           content: text_part&.dig("text"),
-          reasoning: thought_part&.dig("thought"),
+          reasoning: reasoning.presence,
           tool_calls: map_tool_calls_from_gemini(tool_calls_part),
-          metadata: { thought_signature: candidate.dig("thoughtSignature") }.compact
+          metadata: { "thought_signature" => extract_thought_signature(parts) }.compact
         }
+      end
+
+      # The signature rides on a Part, never on the candidate — usually the
+      # thought part, but on a tool-calling turn Gemini attaches it to the
+      # `functionCall` part instead.
+      def extract_thought_signature(parts)
+        parts.each do |part|
+          signature = part["thoughtSignature"] ||
+                      part["thought_signature"] ||
+                      part.dig("functionCall", "thoughtSignature") ||
+                      part.dig("functionCall", "thought_signature")
+          return signature if signature.present?
+        end
+        nil
       end
 
       def normalize_response(data, fallback_text: "", fallback_messages_text: "")
@@ -83,11 +123,11 @@ module SolidLoop
         end
 
         parts = []
-        thought = m[:thought] || m[:_sl_reasoning]
-        if thought.present?
-          thought_part = { thought: thought }
-          thought_part[:thoughtSignature] = m[:thought_signature] if m[:thought_signature].present?
-          parts << thought_part
+        if m[:thought].present?
+          # `thought: true` flags the part; the text goes in `text`, exactly as
+          # it arrived. The packer only sets :thought together with its
+          # signature (see ReasoningPacker).
+          parts << { thought: true, text: m[:thought], thoughtSignature: m[:thought_signature] }.compact
         end
         parts << { text: m[:content] } if m[:content].present?
 

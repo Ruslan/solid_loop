@@ -164,6 +164,7 @@ module SolidLoop
     end
 
     def fail_loop(error_msg)
+      error_msg = SolidLoop::Redaction.redact_credentials(error_msg)
       # Cleanup 4 — every non-`running` target must clear the LLM lease
       # (lease_expires_at) so the DB CHECK holds and the reaper doesn't re-select
       # a terminal row. Failing during MCP init happens while the loop is still

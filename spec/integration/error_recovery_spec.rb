@@ -1,8 +1,6 @@
 require "rails_helper"
 
 RSpec.describe "TestAgent error and recovery flows", type: :integration do
-  include ActiveJob::TestHelper
-
   let(:llm_url)   { ENV.fetch("TEST_LLM_URL", "http://llm.local") }
   let(:api_token) { ENV.fetch("TEST_API_TOKEN", "test-token") }
   let(:mcp_url)   { ENV.fetch("TEST_MCP_URL", "http://mcp.local") }
@@ -26,10 +24,14 @@ RSpec.describe "TestAgent error and recovery flows", type: :integration do
     ActiveJob::Base.queue_adapter = :test
   end
 
-  it "marks the loop failed when the LLM returns HTTP 500" do
+  it "marks the loop failed when the LLM returns HTTP 500 on every attempt" do
     llm
     mcp
-    llm.set_error_response(500, { error: "provider failure" })
+    # 500 is transient by default, so the adapter retries; the loop may only fail
+    # once every attempt has been spent. One more error than there are retries.
+    allow(SolidLoop.config).to receive(:llm_retry_base_delay).and_return(0.01)
+    attempts = SolidLoop.config.llm_retries + 1
+    llm.set_error_response(500, { error: "provider failure" }, times: attempts)
 
     loop_record = TestAgent.start!(subject: nil, message: "Do the task", streaming: false)
     loop_record.reload
@@ -37,6 +39,7 @@ RSpec.describe "TestAgent error and recovery flows", type: :integration do
     expect(loop_record.status).to eq("failed")
     expect(loop_record.error_message).to include("HTTP 500")
     expect(loop_record.error_message).to include("provider failure")
+    expect(llm.requests.size).to eq(attempts)
   end
 
   it "persists the failing 403 response (status, headers, body) in the wire-log Event and error_message, with request credentials redacted" do
@@ -284,27 +287,36 @@ RSpec.describe "TestAgent error and recovery flows", type: :integration do
     expect(initialize_calls.size).to eq(2)
   end
 
-  it "fails when MCP server is missing required tools" do
-    # The worker's failure must not roll back start! — run the job the way an
-    # async same-DB backend would: enqueued atomically, performed separately.
-    ActiveJob::Base.queue_adapter = :test
-    llm
-    McpEmulator.new(mcp_url,
-      required_headers: { "X-Workspace-Id" => TestAgent::WORKSPACE_ID },
-      tools: [ tool("list_files", "Lists files in the working directory") ]  # missing read_file, write_file, shell
-    )
+  # `ActiveJob::TestHelper` is scoped to this one example rather than the whole
+  # file: on Rails 7.1 its `before_setup` re-applies the TEST adapter and beats
+  # the outer `before`'s `:inline`, so every example that needs a job to run
+  # synchronously would silently enqueue and never execute. 7.2 changed the
+  # ordering, which is why only 7.1 saw it.
+  context "when the job must be performed separately from the enqueue" do
+    include ActiveJob::TestHelper
 
-    loop_record = TestAgent.start!(subject: nil, message: "Do the task", streaming: false)
+    it "fails when MCP server is missing required tools" do
+      # The worker's failure must not roll back start! — run the job the way an
+      # async same-DB backend would: enqueued atomically, performed separately.
+      ActiveJob::Base.queue_adapter = :test
+      llm
+      McpEmulator.new(mcp_url,
+        required_headers: { "X-Workspace-Id" => TestAgent::WORKSPACE_ID },
+        tools: [ tool("list_files", "Lists files in the working directory") ]  # missing read_file, write_file, shell
+      )
 
-    expect {
-      perform_enqueued_jobs
-    }.to raise_error(RuntimeError, /Required MCP tools missing/)
+      loop_record = TestAgent.start!(subject: nil, message: "Do the task", streaming: false)
 
-    loop_record.reload
-    expect(loop_record.status).to eq("failed")
-    expect(loop_record.error_message).to include("read_file")
-    expect(loop_record.error_message).to include("write_file")
-    expect(loop_record.error_message).to include("shell")
+      expect {
+        perform_enqueued_jobs
+      }.to raise_error(RuntimeError, /Required MCP tools missing/)
+
+      loop_record.reload
+      expect(loop_record.status).to eq("failed")
+      expect(loop_record.error_message).to include("read_file")
+      expect(loop_record.error_message).to include("write_file")
+      expect(loop_record.error_message).to include("shell")
+    end
   end
 
   it "refreshes and updates existing MCP tools when always_refresh_mcp is set" do

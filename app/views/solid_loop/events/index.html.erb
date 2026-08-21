@@ -1,3 +1,7 @@
+<div class="sl-page-header">
+  <h2>Events</h2>
+</div>
+
 <div class="sl-card">
   <%= form_with url: events_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
     <div style="display: flex; align-items: center; gap: 8px;">
@@ -25,16 +29,28 @@
       <th class="sl-table__th">ID</th>
       <th class="sl-table__th">Type</th>
       <th class="sl-table__th">Loop ID</th>
+      <th class="sl-table__th">Status</th>
+      <th class="sl-table__th">Duration</th>
       <th class="sl-table__th">Created At</th>
       <th class="sl-table__th">Actions</th>
     </tr>
   </thead>
   <tbody>
     <% @events.each do |event| %>
+      <% status = sl_event_status(event) %>
       <tr>
         <td class="sl-table__td"><%= event.id %></td>
-        <td class="sl-table__td"><span class="sl-badge sl-badge--processing"><%= event.name %></span></td>
+        <td class="sl-table__td">
+          <span class="sl-badge <%= sl_event_badge_class(event.name) %>"><%= event.name %></span>
+          <% if status[:kind] == :error && status[:title].present? %>
+            <div class="sl-metric__sub" style="max-width: 420px; white-space: normal;" title="<%= status[:title] %>">
+              <%= truncate(status[:title], length: 90) %>
+            </div>
+          <% end %>
+        </td>
         <td class="sl-table__td"><%= link_to event.loop_id, loop_path(event.loop_id) if event.loop_id %></td>
+        <td class="sl-table__td"><%= sl_event_status_badge(event) %></td>
+        <td class="sl-table__td"><%= sl_duration_cell(event.duration, scale: sl_event_duration_scale(event.name)) %></td>
         <td class="sl-table__td"><%= event.created_at.strftime("%Y-%m-%d %H:%M") %></td>
         <td class="sl-table__td">
           <%= link_to "View", event_path(event), class: "sl-btn sl-btn--small" %>

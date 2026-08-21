@@ -67,10 +67,18 @@ class GeminiLlmEmulator
     end.join("\n")
   end
 
+  # `thought` is a boolean flag on the part; the summary text sits in `text`
+  # exactly as an ordinary answer does, and `thoughtSignature` rides on the
+  # part. Getting this wrong in the emulator hid a live bug: the dialect read
+  # the flag as the reasoning and the thought summary as the answer.
   def build_response(data)
     parts = []
-    parts << { "thought" => data[:reasoning] } if data[:reasoning].present?
-    parts << { "text"    => data[:content] }   if data[:content].present?
+    if data[:reasoning].present?
+      thought_part = { "thought" => true, "text" => data[:reasoning] }
+      thought_part["thoughtSignature"] = data[:thought_signature] if data[:thought_signature].present?
+      parts << thought_part
+    end
+    parts << { "text" => data[:content] } if data[:content].present?
 
     Array(data[:tool_calls]).each do |tc|
       args = tc.dig(:function, :arguments)

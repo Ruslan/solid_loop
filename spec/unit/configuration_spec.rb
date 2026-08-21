@@ -99,4 +99,57 @@ RSpec.describe SolidLoop::Configuration do
       expect { config.default_max_duration = -1 }.to raise_error(ArgumentError, /> 0/)
     end
   end
+
+  describe "retry knobs" do
+    it "ships transient retries on by default" do
+      config = SolidLoop::Configuration.new
+
+      expect(config.llm_retries).to eq(2)
+      expect(config.llm_retry_statuses).to include(429, 500, 502, 503)
+      expect(config.llm_retry_statuses).not_to include(400, 401, 403, 404, 422)
+    end
+
+    it "accepts 0 to disable retrying but rejects a negative count" do
+      config = SolidLoop::Configuration.new
+
+      expect { config.llm_retries = 0 }.not_to raise_error
+      expect { config.llm_retries = -1 }.to raise_error(ArgumentError, />= 0/)
+    end
+
+    it "rejects non-positive delays and an empty status list" do
+      config = SolidLoop::Configuration.new
+
+      expect { config.llm_retry_base_delay = 0 }.to raise_error(ArgumentError)
+      expect { config.llm_retry_max_delay  = -1 }.to raise_error(ArgumentError)
+      expect { config.llm_retry_statuses   = [] }.to raise_error(ArgumentError)
+    end
+  end
+
+  describe "retention knobs" do
+    it "keeps everything forever by default" do
+      config = SolidLoop::Configuration.new
+
+      expect(config.event_retention).to be_nil
+      expect(config.mcp_inbound_session_retention).to be_nil
+      expect(config.janitor_batch_size).to eq(1_000)
+    end
+
+    it "accepts a Duration and allows nil to mean forever" do
+      config = SolidLoop::Configuration.new
+
+      config.event_retention = 90.days
+      expect(config.event_retention).to eq(90.days)
+
+      config.event_retention = nil
+      expect(config.event_retention).to be_nil
+    end
+
+    it "rejects a zero/negative window, which would delete every row" do
+      config = SolidLoop::Configuration.new
+
+      expect { config.event_retention = 0 }.to raise_error(ArgumentError, /keep forever/)
+      expect { config.mcp_inbound_session_retention = -1.day }.to raise_error(ArgumentError, /keep forever/)
+      expect { config.janitor_batch_size = 0 }.to raise_error(ArgumentError)
+    end
+  end
 end

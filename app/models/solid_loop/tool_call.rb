@@ -1,6 +1,12 @@
 module SolidLoop
   class ToolCall < ApplicationRecord
-    belongs_to :message, inverse_of: :tool_calls
+    # `touch: true`: a tool_call's OUTCOME (result / is_success / executed_at)
+    # fills in via a nested write LONG after its parent assistant message was
+    # created. Touching the message on every tool_call write bumps the message's
+    # `updated_at`, so a host polling messages by `updated_at > cursor` re-syncs
+    # the enriched tool_call even once that message is no longer the newest —
+    # otherwise the outcome (e.g. a rejection) can stay stuck client-side.
+    belongs_to :message, inverse_of: :tool_calls, touch: true
     belongs_to :mcp_session, class_name: "SolidLoop::McpSession", optional: true, inverse_of: :tool_calls
 
     scope :ordered, -> { order(:id) }

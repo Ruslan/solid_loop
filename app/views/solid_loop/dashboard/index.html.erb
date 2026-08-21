@@ -1,6 +1,10 @@
 <div class="sl-page-header">
-  <h2>Dashboard</h2>
+  <div>
+    <h2>Dashboard</h2>
+    <div class="sl-page-header__meta" style="font-size: 0.9em;"><%= @window_label %></div>
+  </div>
   <div class="sl-page-header__actions">
+    <span id="dash-loading" class="sl-badge sl-badge--processing" style="display: none;">Loading…</span>
     <div class="sl-period-toggle">
       <%= link_to "Hour", dashboard_path(period: :hour),
           class: "sl-btn sl-btn--small #{'sl-btn--primary' if @period == 'hour'}" %>
@@ -16,28 +20,51 @@
 <div class="sl-grid-row">
   <div class="sl-card sl-stat-card">
     <div class="sl-stat-card__label">LLM Calls</div>
-    <div id="stat-llm-calls" class="sl-stat-card__value">-</div>
+    <div id="stat-llm-calls" class="sl-stat-card__value" data-stat>–</div>
+    <div class="sl-stat-card__label" style="text-transform: none; font-size: 0.78em;"><%= @window_label %></div>
   </div>
   <div class="sl-card sl-stat-card">
     <div class="sl-stat-card__label">Tool Calls</div>
-    <div id="stat-tool-calls" class="sl-stat-card__value">-</div>
+    <div id="stat-tool-calls" class="sl-stat-card__value" data-stat>–</div>
+    <div class="sl-stat-card__label" style="text-transform: none; font-size: 0.78em;"><%= @window_label %></div>
   </div>
-  <div class="sl-card sl-stat-card">
+  <%# Hidden until the payload proves there is a non-zero cost to report: on a
+      local-inference deployment every cost figure is 0.00 forever, and a tile
+      that can only ever read $0.00 is a permanently wasted quarter of the row. %>
+  <div class="sl-card sl-stat-card" id="panel-cost-kpi" style="display: none;">
     <div class="sl-stat-card__label">Cost</div>
-    <div id="stat-cost" class="sl-stat-card__value sl-stat-card__value--accent">-</div>
+    <div id="stat-cost" class="sl-stat-card__value sl-stat-card__value--accent" data-stat>–</div>
+    <div class="sl-stat-card__label" style="text-transform: none; font-size: 0.78em;"><%= @window_label %></div>
   </div>
   <div class="sl-card sl-stat-card">
     <div class="sl-stat-card__label">Failed Loops</div>
-    <div id="stat-failed" class="sl-stat-card__value sl-stat-card__value--error">-</div>
-    <div id="stat-failed-split" class="sl-stat-card__label" style="text-transform: none;">-</div>
+    <div id="stat-failed" class="sl-stat-card__value sl-stat-card__value--error" data-stat>–</div>
+    <div id="stat-failed-split" class="sl-stat-card__label" style="text-transform: none; font-size: 0.78em;"><%= @window_label %></div>
   </div>
 </div>
 
-<div class="sl-card">
-  <h3>Cost ($)</h3>
+<div class="sl-card" id="panel-cost-chart" style="display: none;">
+  <h3>Cost ($) <span style="color: var(--sl-muted-text); font-size: 0.7em; font-weight: normal;"><%= @window_label %></span></h3>
   <div id="chart-cost" class="sl-chart-container"></div>
 </div>
 
+<%# The operations row that takes the cost panels' place when cost is always
+    zero. Loop status and generation throughput are recorded already but were
+    not rendered anywhere in the admin. %>
+<div class="sl-grid-row" id="row-ops" style="display: none;">
+  <div class="sl-card sl-stat-card" style="text-align: left;">
+    <h3>Loops by status <span style="color: var(--sl-muted-text); font-size: 0.7em; font-weight: normal;"><%= @window_label %></span></h3>
+    <div id="panel-loop-statuses" style="margin-top: 14px;"></div>
+  </div>
+  <div class="sl-card sl-stat-card" style="text-align: left;">
+    <h3>Throughput <span style="color: var(--sl-muted-text); font-size: 0.7em; font-weight: normal;"><%= @window_label %></span></h3>
+    <div id="panel-throughput" style="margin-top: 14px;"></div>
+  </div>
+</div>
+
+<%# The three per-time-bucket series sit in one row, same chart type, same
+    x-axis, same colour — Tokens used to be a horizontal BarChart in a row of
+    its own, so nothing could be lined up against anything. %>
 <div class="sl-grid-row">
   <div class="sl-card sl-stat-card">
     <h3>LLM Calls</h3>
@@ -47,43 +74,96 @@
     <h3>Tool Calls</h3>
     <div id="chart-tool-calls" class="sl-chart-container"></div>
   </div>
-</div>
-
-<div class="sl-grid-row">
   <div class="sl-card sl-stat-card">
     <h3>Tokens</h3>
     <div id="chart-tokens" class="sl-chart-container"></div>
   </div>
-  <div class="sl-card sl-stat-card">
-    <h3>Top Agents by Cost</h3>
-    <div id="chart-top-agents" class="sl-chart-container"></div>
-  </div>
+</div>
+
+<div class="sl-card" id="panel-top-agents" style="display: none;">
+  <h3>Top Agents by Cost <span style="color: var(--sl-muted-text); font-size: 0.7em; font-weight: normal;"><%= @window_label %></span></h3>
+  <div id="chart-top-agents" class="sl-chart-container"></div>
 </div>
 
 <script>
   let pollTimer = null;
+  let hasRendered = false;
   const period = "<%= @period %>";
 
   const colors = {
     accent: '#5288c1',
     success: '#31b545',
     error: '#ff6b6b',
+    pending: '#f1c40f',
     text: '#f5f5f5',
     muted: '#7f91a4'
   };
 
-  const chartOptions = {
-    colors: [colors.accent, colors.success, colors.error],
-    library: {
-      plugins: {
-        legend: { labels: { color: colors.text } }
-      },
-      scales: {
-        x: { ticks: { color: colors.muted }, grid: { color: 'rgba(255,255,255,0.1)' } },
-        y: { ticks: { color: colors.muted }, grid: { color: 'rgba(255,255,255,0.1)' } }
-      }
-    }
+  const gridColor = 'rgba(255,255,255,0.08)';
+
+  // Red is reserved for failure. Every other single-series panel gets ONE
+  // colour for the whole series, because Chartkick's `colors` array is applied
+  // PER BAR when a chart has a single series: with three colours in it the LLM
+  // Calls chart painted 7 PM red and 8 PM blue, so a reader saw an alarm where
+  // there was only an hour of the day.
+  const seriesColor = {
+    llmCalls: colors.accent,
+    toolCalls: colors.accent,
+    tokens: colors.accent,
+    cost: colors.accent,
+    topAgents: colors.accent,
+    failed: colors.error
   };
+
+  const statusColor = {
+    running: colors.accent,
+    queued: colors.pending,
+    init: colors.muted,
+    paused: colors.pending,
+    completed: colors.success,
+    failed: colors.error
+  };
+
+  function withAlpha(hex, alpha) {
+    const value = parseInt(hex.slice(1), 16);
+    return 'rgba(' + [(value >> 16) & 255, (value >> 8) & 255, value & 255].join(',') + ',' + alpha + ')';
+  }
+
+  // Fresh object per chart: Chart.js mutates the options it is handed, so a
+  // shared literal would leak one panel's axis callbacks into the next.
+  function baseLibrary() {
+    return {
+      maintainAspectRatio: false,
+      // Every chart here is single-series; a legend would only restate the
+      // panel heading and steal a row of chart height.
+      plugins: { legend: { display: false } },
+      scales: {
+        x: {
+          ticks: { color: colors.muted, autoSkip: true, maxRotation: 0 },
+          grid: { color: gridColor }
+        },
+        y: {
+          beginAtZero: true,
+          ticks: { color: colors.muted },
+          grid: { color: gridColor }
+        }
+      }
+    };
+  }
+
+  // `dataset` is merged straight onto the Chart.js dataset, which is the only
+  // way to pin ONE colour to a whole single-series bar chart — Chartkick's
+  // `colors` option deliberately spreads its array across the bars instead.
+  function chartOptions(hex, library) {
+    return {
+      dataset: {
+        backgroundColor: withAlpha(hex, 0.55),
+        borderColor: hex,
+        borderWidth: 1
+      },
+      library: library || baseLibrary()
+    };
+  }
 
   // Client-side twin of the sl_money helper so the Cost KPI never reads
   // "$0.00" for a real sub-cent run: 2 dp above a cent, more precision below.
@@ -96,6 +176,39 @@
       precision = Math.min(Math.floor(-Math.log10(abs)) + 2, 8);
     }
     return '$' + value.toFixed(precision);
+  }
+
+  function trimTrailingZero(value) {
+    return value.toFixed(1).replace(/\.0$/, '');
+  }
+
+  // Token counts run to six figures; raw "111401" on an axis tick is unreadable
+  // and makes the axis wide enough to squeeze the plot.
+  function compactNumber(value) {
+    const n = Number(value) || 0;
+    const abs = Math.abs(n);
+    if (abs >= 1e9) return trimTrailingZero(n / 1e9) + 'B';
+    if (abs >= 1e6) return trimTrailingZero(n / 1e6) + 'M';
+    if (abs >= 1e3) return trimTrailingZero(n / 1e3) + 'k';
+    return String(n);
+  }
+
+  function withSeparators(value) {
+    return (Number(value) || 0).toLocaleString();
+  }
+
+  function tokensLibrary() {
+    const library = baseLibrary();
+    library.scales.y.ticks.callback = function (value) { return compactNumber(value); };
+    library.plugins.tooltip = {
+      callbacks: {
+        label: function (context) {
+          const value = context.parsed.y;
+          return compactNumber(value) + ' tokens (' + withSeparators(value) + ')';
+        }
+      }
+    };
+    return library;
   }
 
   // Shared bucket formatting so bar/column charts label their time buckets the
@@ -124,8 +237,10 @@
   }
 
   // Turn an ISO-keyed hash into chronologically sorted [humanLabel, value] pairs.
+  // The server already emits every bucket in the window, zeros included, so all
+  // panels come out on the same x-axis.
   function bucketSeries(hash, period) {
-    return Object.keys(hash)
+    return Object.keys(hash || {})
       .map(function (k) { return { t: new Date(k), v: hash[k] }; })
       .sort(function (a, b) { return a.t - b.t; })
       .map(function (row) { return [formatBucketLabel(row.t, period), row.v]; });
@@ -133,10 +248,134 @@
 
   // Same treatment for a Chartkick multi-series ([{name, data: {iso: v}}]).
   function bucketMultiSeries(series, period) {
-    return series.map(function (s) {
+    return (series || []).map(function (s) {
       return { name: s.name, data: bucketSeries(s.data, period) };
     });
   }
+
+  // --- loading / empty states -------------------------------------------
+  //
+  // Before this, an unresolved (or failed) XHR left the KPI tiles reading "-"
+  // and four 300px boxes completely blank, which is exactly what a period with
+  // no activity looked like. Now the two states say which one they are.
+
+  function noticeMarkup(text, muted) {
+    return '<div style="height: 100%; display: flex; align-items: center; ' +
+           'justify-content: center; color: ' + (muted ? colors.muted : colors.error) +
+           '; font-size: 0.9em;">' + text + '</div>';
+  }
+
+  function setBusy(busy) {
+    document.getElementById('dash-loading').style.display = busy ? '' : 'none';
+  }
+
+  function showFirstLoad() {
+    document.querySelectorAll('[data-stat]').forEach(function (el) {
+      el.textContent = '…';
+      el.style.opacity = '0.45';
+    });
+    document.querySelectorAll('.sl-chart-container').forEach(function (el) {
+      el.innerHTML = noticeMarkup('Loading…', true);
+    });
+    document.getElementById('panel-loop-statuses').innerHTML = noticeMarkup('Loading…', true);
+    document.getElementById('panel-throughput').innerHTML = noticeMarkup('Loading…', true);
+  }
+
+  function showError() {
+    document.querySelectorAll('[data-stat]').forEach(function (el) {
+      el.textContent = '–';
+      el.style.opacity = '1';
+    });
+    document.querySelectorAll('.sl-chart-container').forEach(function (el) {
+      el.innerHTML = noticeMarkup('Could not load stats', false);
+    });
+  }
+
+  function setStat(id, text) {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.style.opacity = '1';
+  }
+
+  function show(el, visible) {
+    if (el) el.style.display = visible ? '' : 'none';
+  }
+
+  function hasSignal(pairs) {
+    return pairs.some(function (pair) { return Number(pair[1]) !== 0; });
+  }
+
+  // Draw, or say plainly that there is nothing to draw. An all-zero series is
+  // rendered as the empty state rather than as a flat line at the baseline,
+  // which reads identically to a chart that failed to load.
+  function drawChart(containerId, pairs, draw) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+
+    if (!pairs.length || !hasSignal(pairs)) {
+      el.innerHTML = noticeMarkup('No data for this period', true);
+      return;
+    }
+    el.innerHTML = '';
+    draw();
+  }
+
+  // --- ops panels --------------------------------------------------------
+
+  function statBox(label, value, unit, footnote, color) {
+    return '<div style="flex: 1; min-width: 0; background: var(--sl-bg-color); ' +
+           'border: 1px solid var(--sl-border-color); border-radius: 8px; padding: 10px 12px;">' +
+           '<div style="color: ' + colors.muted + '; font-size: 0.75em; text-transform: uppercase;">' + label + '</div>' +
+           '<div style="font-size: 1.6em; font-weight: bold; margin: 2px 0; color: ' + (color || colors.text) + ';">' +
+           value + (unit ? '<span style="font-size: 0.5em; font-weight: normal; color: ' + colors.muted + ';"> ' + unit + '</span>' : '') +
+           '</div>' +
+           '<div style="color: ' + colors.muted + '; font-size: 0.75em;">' + footnote + '</div>' +
+           '</div>';
+  }
+
+  function renderLoopStatuses(statuses) {
+    const names = Object.keys(statuses || {});
+    const total = names.reduce(function (sum, name) { return sum + Number(statuses[name]); }, 0);
+    const el = document.getElementById('panel-loop-statuses');
+
+    if (!names.length || total === 0) {
+      el.innerHTML = '<div style="color: ' + colors.muted + '; font-size: 0.9em;">No loops in this period</div>';
+      return;
+    }
+
+    el.innerHTML = '<div style="display: flex; gap: 8px; flex-wrap: wrap;">' +
+      names.map(function (name) {
+        const count = Number(statuses[name]);
+        return '<div style="flex: 1; min-width: 78px; text-align: center; background: var(--sl-bg-color); ' +
+               'border: 1px solid var(--sl-border-color); border-radius: 8px; padding: 10px 6px; ' +
+               (count === 0 ? 'opacity: 0.45;' : '') + '">' +
+               '<div style="font-size: 1.5em; font-weight: bold; color: ' + statusColor[name] + ';">' + count + '</div>' +
+               '<span class="sl-badge" style="background: ' + withAlpha(statusColor[name], 0.2) +
+               '; color: ' + statusColor[name] + ';">' + name + '</span>' +
+               '</div>';
+      }).join('') + '</div>';
+  }
+
+  function renderThroughput(throughput) {
+    const t = throughput || {};
+    const el = document.getElementById('panel-throughput');
+
+    if (!t.tps_samples && !t.ttft_samples) {
+      el.innerHTML = '<div style="color: ' + colors.muted + '; font-size: 0.9em;">No generation measured in this period</div>';
+      return;
+    }
+
+    const samples = function (n) { return n === 1 ? 'over 1 message' : 'over ' + withSeparators(n) + ' messages'; };
+
+    el.innerHTML = '<div style="display: flex; gap: 8px;">' +
+      statBox('Avg TPS', t.tps === null || t.tps === undefined ? '–' : t.tps,
+              'tok/s', samples(t.tps_samples), colors.success) +
+      statBox('Avg TTFT', t.ttft === null || t.ttft === undefined ? '–' : t.ttft,
+              's', samples(t.ttft_samples), colors.accent) +
+      '</div>';
+  }
+
+  // --- polling -----------------------------------------------------------
 
   document.querySelector('.sl-poll-toggle').addEventListener('click', function () {
     if (pollTimer) {
@@ -153,32 +392,82 @@
   });
 
   function fetchStats() {
+    setBusy(true);
     fetch(`<%= dashboard_stats_path(format: :json) %>?period=${period}`)
       .then(r => r.json())
-      .then(data => updateCharts(data));
+      .then(data => {
+        updateCharts(data);
+        hasRendered = true;
+      })
+      .catch(() => { if (!hasRendered) showError(); })
+      .finally(() => setBusy(false));
   }
 
   function updateCharts(data) {
-    document.getElementById('stat-llm-calls').textContent = data.summary.llm_calls;
-    document.getElementById('stat-tool-calls').textContent = data.summary.tool_calls;
-    document.getElementById('stat-cost').textContent = formatMoney(data.summary.cost);
-    document.getElementById('stat-failed').textContent = data.summary.failed;
+    setStat('stat-llm-calls', data.summary.llm_calls);
+    setStat('stat-tool-calls', data.summary.tool_calls);
+    setStat('stat-cost', formatMoney(data.summary.cost));
+    setStat('stat-failed', data.summary.failed);
+
     const splitEl = document.getElementById('stat-failed-split');
     if (data.summary.failed > 0) {
-      splitEl.textContent = `${data.summary.failed_agent} agent · ${data.summary.failed_infra} infra`;
+      splitEl.textContent = `${data.summary.failed_agent} agent · ${data.summary.failed_infra} infra · ${data.window_label}`;
     } else {
-      splitEl.textContent = '';
+      splitEl.textContent = data.window_label;
     }
 
-    new Chartkick.LineChart('chart-cost', data.cost, { ...chartOptions, prefix: '$' });
-    new Chartkick.ColumnChart('chart-llm-calls', bucketSeries(data.llm_calls, period), chartOptions);
-    new Chartkick.ColumnChart('chart-tool-calls', bucketSeries(data.tool_calls, period), chartOptions);
-    new Chartkick.BarChart('chart-tokens', bucketMultiSeries(data.tokens, period), chartOptions);
-    new Chartkick.BarChart('chart-top-agents', data.top_agents, { ...chartOptions, prefix: '$' });
+    // Cost panels only earn their space when something actually cost money.
+    // Local llama.cpp inference reports zero forever, and three panels pinned
+    // to $0.00 (with a Top Agents axis helpfully scaled to $1) crowd out the
+    // numbers that do move. Swap them for loop status and throughput.
+    const costPositive = Number(data.summary.cost) > 0;
+    show(document.getElementById('panel-cost-kpi'), costPositive);
+    show(document.getElementById('panel-cost-chart'), costPositive);
+    show(document.getElementById('panel-top-agents'), costPositive);
+    show(document.getElementById('row-ops'), !costPositive);
+
+    if (costPositive) {
+      const costPairs = bucketSeries(data.cost, period);
+      drawChart('chart-cost', costPairs, function () {
+        new Chartkick.LineChart('chart-cost', data.cost,
+          Object.assign(chartOptions(seriesColor.cost), { prefix: '$' }));
+      });
+
+      const agentPairs = Object.keys(data.top_agents || {})
+        .map(function (k) { return [k, data.top_agents[k]]; });
+      drawChart('chart-top-agents', agentPairs, function () {
+        new Chartkick.BarChart('chart-top-agents', data.top_agents,
+          Object.assign(chartOptions(seriesColor.topAgents), { prefix: '$' }));
+      });
+    } else {
+      renderLoopStatuses(data.loop_statuses);
+      renderThroughput(data.throughput);
+    }
+
+    const llmPairs = bucketSeries(data.llm_calls, period);
+    drawChart('chart-llm-calls', llmPairs, function () {
+      new Chartkick.ColumnChart('chart-llm-calls', llmPairs, chartOptions(seriesColor.llmCalls));
+    });
+
+    const toolPairs = bucketSeries(data.tool_calls, period);
+    drawChart('chart-tool-calls', toolPairs, function () {
+      new Chartkick.ColumnChart('chart-tool-calls', toolPairs, chartOptions(seriesColor.toolCalls));
+    });
+
+    // A ColumnChart, like its LLM Calls / Tool Calls siblings: it is the same
+    // "value per time bucket" shape, and rendering it on its side made the three
+    // panels impossible to compare at a glance.
+    const tokenSeries = bucketMultiSeries(data.tokens, period);
+    const tokenPairs = tokenSeries.length ? tokenSeries[0].data : [];
+    drawChart('chart-tokens', tokenPairs, function () {
+      new Chartkick.ColumnChart('chart-tokens', tokenPairs,
+        chartOptions(seriesColor.tokens, tokensLibrary()));
+    });
   }
 
   // Initial load
   document.addEventListener('DOMContentLoaded', () => {
+    showFirstLoad();
     fetchStats();
   });
 </script>

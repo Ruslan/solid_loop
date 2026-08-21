@@ -90,10 +90,10 @@ module SolidLoop
         env.event.save!
       end
 
+      # Shared with Middlewares::ErrorHandling so the wire log and the persisted
+      # error text obey the SAME rules. See SolidLoop::Redaction.
       def redact_credentials(value)
-        value.to_s
-          .gsub(/(Authorization|x-api-key|api-key):[^\r\n]*/i, "\\1: [REDACTED]")
-          .gsub(/([?&](?:key|api_key|api-key)=)[^&\s]*/i, "\\1[REDACTED]")
+        SolidLoop::Redaction.redact_credentials(value)
       end
     end
   end

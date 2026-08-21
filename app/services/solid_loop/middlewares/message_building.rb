@@ -36,10 +36,28 @@ module SolidLoop
         all_messages = env.loop.messages.where(is_hidden: false)
           .order(Arel.sql("COALESCE(conversation_order, id)")).includes(:tool_calls)
 
-        # Build tool_call_id -> function_name lookup for tool response messages
-        tool_call_name_index = all_messages
+        # Build tool_call_id -> function_name lookup for tool response messages.
+        #
+        # Seeded from `tool_calls_raw` before the persisted rows, because a
+        # REJECTED call never becomes a `ToolCall` row: when the model sends
+        # arguments that are not valid JSON, the gem writes a "Tool call
+        # rejected" tool message asking it to resend, and that message's
+        # tool_call_id resolves to nothing. Resolving it to nil put `"name":
+        # null` on the wire — which OpenAI-compatible servers vary on. vLLM
+        # ignored it; llama.cpp rejects the whole request with
+        # `type must be string, but is null`, and since the offending message
+        # stays in history the loop then fails on every retry, permanently.
+        # The name is right there in the raw payload, so use it.
+        tool_call_name_index = all_messages.each_with_object({}) do |m, h|
+          Array(m.tool_calls_raw).each do |raw|
+            id   = raw["id"] || raw[:id]
+            name = raw.dig("function", "name") || raw.dig(:function, :name)
+            h[id] = name if id.present? && name.present?
+          end
+        end
+        all_messages
           .flat_map { |m| m.tool_calls.sort_by(&:id) }
-          .each_with_object({}) { |tc, h| h[tc.tool_call_id] = tc.function_name }
+          .each { |tc| tool_call_name_index[tc.tool_call_id] = tc.function_name }
 
         all_messages.each do |msg|
           m = { role: msg.role, content: msg.content }
@@ -59,7 +77,9 @@ module SolidLoop
 
           if msg.role == "tool"
             m[:tool_call_id] = msg.tool_call_id
-            m[:name] = tool_call_name_index[msg.tool_call_id]
+            # `name` is optional in the schema; omit it rather than send null.
+            name = tool_call_name_index[msg.tool_call_id]
+            m[:name] = name if name.present?
             env.triggering_message = msg
           elsif msg.role == "user"
             env.triggering_message = msg
@@ -86,6 +106,20 @@ module SolidLoop
           stream: !!env.agent.streaming?
         }
         env.payload[:tools] = tools if tools.any?
+
+        # Only when the agent opts in: an absent key lets the provider apply its
+        # own default. Set before the merge below so `llm_params` can override it.
+        max_tokens = env.agent.max_tokens
+        env.payload[:max_tokens] = max_tokens if max_tokens
+
+        effort = env.agent.reasoning_effort
+        env.payload[:reasoning_effort] = effort if effort.present?
+
+        # Host-supplied keys win: merged last so an agent can add what the gem
+        # does not model, or override what it does. Symbolized so a host writing
+        # string keys cannot silently produce a duplicate entry alongside ours.
+        extra = env.agent.llm_params
+        env.payload = env.payload.deep_merge(extra.symbolize_keys) if extra.present?
       end
     end
   end

@@ -23,7 +23,7 @@ module SolidLoop
           max_steps:    loop.step_count >= agent.max_steps,
           max_total_tokens: loop.tokens_total >= agent.max_total_tokens,
           max_cost:     loop.cost >= agent.max_cost.to_d,
-          max_duration: loop.created_at <= agent.max_duration.ago
+          max_duration: loop.work_duration >= agent.max_duration.to_i
         }
 
         violated = checks.select { |_, hit| hit }

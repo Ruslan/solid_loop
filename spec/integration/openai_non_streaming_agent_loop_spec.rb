@@ -129,6 +129,52 @@ RSpec.describe "TestAgent full loop with OpenAI dialect, non-streaming", type: :
       first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
       expect(first_assistant.reasoning_content).to eq("I need to list files first.")
     end
+
+    it "sends past reasoning back in its own field, not welded into content" do
+      llm.prepend_answer(/Do the task/, {
+        role: "assistant",
+        reasoning_content: "I need to list files first.",
+        content: "Let me check what's here.",
+        tool_calls: [ tc("call_r1", "list_files", {}) ]
+      })
+      llm.prepend_answer(/input\.txt/, {
+        role: "assistant",
+        content: "Done."
+      })
+
+      TestAgent.start!(subject: nil, message: "Do the task", streaming: false)
+
+      second_turn = llm.requests.last["messages"]
+      assistant = second_turn.find { |m| m["role"] == "assistant" }
+
+      expect(assistant["reasoning_content"]).to eq("I need to list files first.")
+      expect(assistant["content"]).to eq("Let me check what's here.")
+      expect(second_turn.to_json).not_to include("<think>")
+    end
+
+    it "records what the prompt spent carrying earlier reasoning" do
+      llm.prepend_answer(/Do the task/, {
+        role: "assistant",
+        reasoning_content: "I need to list files first.",
+        content: "Let me check what's here.",
+        tool_calls: [ tc("call_r1", "list_files", {}) ]
+      })
+      llm.prepend_answer(/input\.txt/, {
+        role: "assistant",
+        content: "Done."
+      })
+
+      loop_record = TestAgent.start!(subject: nil, message: "Do the task", streaming: false)
+
+      assistants = loop_record.reload.messages.where(role: "assistant").order(:id).to_a
+      expect(assistants.first.metadata["reasoning_carried"]).to be_nil
+      expect(assistants.last.metadata["reasoning_carried"]).to eq(
+        "messages" => 1,
+        "chars" => "I need to list files first.".length,
+        "inline_chars" => 0,
+        "tokens_est" => "I need to list files first.".length / 4
+      )
+    end
   end
 
   context "with llama-style timings" do
@@ -153,10 +199,13 @@ RSpec.describe "TestAgent full loop with OpenAI dialect, non-streaming", type: :
       loop_record.reload
 
       assistant = loop_record.messages.where(role: "assistant").order(:id).last
-      expect(assistant.tokens_prompt).to eq(12)
+      # prompt_n (12) is only what llama.cpp had to process; cache_n (3) was
+      # served from its prompt cache, so the prompt is 15.
+      expect(assistant.tokens_prompt).to eq(15)
       expect(assistant.tokens_completion).to eq(7)
-      expect(assistant.tokens_total).to eq(19)
+      expect(assistant.tokens_total).to eq(22)
       expect(assistant.tokens_prompt_cached).to eq(3)
+      expect(assistant.tokens_prompt_cached).to be <= assistant.tokens_prompt
     end
   end
 

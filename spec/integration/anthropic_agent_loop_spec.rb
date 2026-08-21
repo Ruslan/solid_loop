@@ -172,6 +172,50 @@ RSpec.describe "TestAgent full loop with Anthropic dialect and MCP tools", type:
       first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
       expect(first_assistant.reasoning_content).to eq("I need to list files first to understand the workspace.")
     end
+
+    it "stores the signature and replays a signed thinking block, not a <think> body" do
+      llm.prepend_answer(/Do the task/, {
+        reasoning: "I need to list files first.",
+        signature: "sig-round-trip",
+        content:   "Let me check what's here.",
+        tool_calls: [tc("toolu_r1", "list_files", {})]
+      })
+      llm.prepend_answer(/input\.txt/, { content: "Done." })
+
+      loop_record = TestAgent.start!(
+        subject: nil, message: "Do the task",
+        dialect: "anthropic", streaming: false,
+        api_token: api_token, base_url: llm_url, model: "claude-3-5-sonnet-20241022"
+      )
+      loop_record.reload
+
+      first_assistant = loop_record.messages.where(role: "assistant").order(:id).first
+      expect(first_assistant.metadata["thought_signature"]).to eq("sig-round-trip")
+
+      assistant_turn = llm.requests.last["messages"].find { |m| m["role"] == "assistant" }
+      expect(assistant_turn["content"].first).to eq(
+        "type" => "thinking", "thinking" => "I need to list files first.", "signature" => "sig-round-trip"
+      )
+      expect(llm.requests.last.to_json).not_to include("<think>")
+    end
+
+    it "sends no thinking block for a turn whose signature was never captured" do
+      llm.prepend_answer(/Do the task/, {
+        reasoning: "unsigned thinking",
+        signature: "",
+        content:   "Let me check what's here.",
+        tool_calls: [tc("toolu_r1", "list_files", {})]
+      })
+      llm.prepend_answer(/input\.txt/, { content: "Done." })
+
+      TestAgent.start!(
+        subject: nil, message: "Do the task",
+        dialect: "anthropic", streaming: false,
+        api_token: api_token, base_url: llm_url, model: "claude-3-5-sonnet-20241022"
+      )
+
+      expect(llm.requests.last.to_json).not_to include("unsigned thinking")
+    end
   end
 
   private

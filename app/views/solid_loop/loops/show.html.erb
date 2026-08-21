@@ -90,7 +90,7 @@
           Tool Time: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_tools&.to_f || 0, precision: 2) %>s</span>
         </div>
         <div class="sl-message__footer-item">
-          Total Duration: <span class="sl-message__footer-value"><%= number_with_precision(@loop.duration_total&.to_f || 0, precision: 2) %>s</span>
+          Work Duration: <span class="sl-message__footer-value"><%= number_with_precision(@loop.work_duration, precision: 2) %>s</span>
         </div>
         <div class="sl-message__footer-item">
           Steps: <span class="sl-message__footer-value"><%= @loop.step_count %></span>

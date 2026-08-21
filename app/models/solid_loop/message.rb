@@ -17,16 +17,42 @@ module SolidLoop
       tool: "tool"
     }
 
+    # Shortest decode window (seconds) from which a throughput figure is believed.
+    # Below it the ratio is dominated by measurement noise: when the whole
+    # response arrives in a single chunk, `duration_generation` and `ttft` nearly
+    # coincide, the denominator collapses toward zero and the quotient explodes
+    # into the thousands. Measured against real traffic, one turn in ~200 lands
+    # there and reports ~9200 tok/s; every other turn sits under 80.
+    MIN_DECODE_WINDOW = 0.25
+
+    # Tokens per second over the DECODE window only — prefill (ttft) is excluded,
+    # so this is generation speed rather than end-to-end latency. Returns 0.0
+    # when the window is too short to measure, which callers render as "no data"
+    # rather than as a zero throughput.
+    def self.derive_tps(tokens_completion:, duration_generation:, ttft:)
+      tokens = tokens_completion.to_i
+      return 0.0 unless tokens.positive?
+
+      window = duration_generation.to_f - ttft.to_f
+      return 0.0 if window < MIN_DECODE_WINDOW
+
+      (tokens / window).round(2)
+    end
+
+    # Prefers the PERSISTED column so Ruby and SQL agree: aggregating `tps` in a
+    # query and reading `message.tps` must not disagree. Falls back to deriving
+    # it for rows written before the column was populated for every provider
+    # (only the llama.cpp parser reported a rate; the OpenAI/Anthropic/Gemini
+    # parsers stored 0.0, so historical rows on those providers hold nothing).
     def tps
-      return 0.0 unless tokens_completion.to_i > 0
+      persisted = self[:tps].to_f
+      return persisted if persisted.positive?
 
-      # Generation time starts from first token until the end
-      # total_duration is duration_generation
-      actual_gen_time = duration_generation.to_f - ttft.to_f
-
-      return 0.0 if actual_gen_time <= 0
-
-      (tokens_completion.to_f / actual_gen_time).round(2)
+      self.class.derive_tps(
+        tokens_completion: tokens_completion,
+        duration_generation: duration_generation,
+        ttft: ttft
+      )
     end
 
     def cumulative_duration

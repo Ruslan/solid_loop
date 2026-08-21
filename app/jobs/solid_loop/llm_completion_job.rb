@@ -27,7 +27,7 @@ module SolidLoop
         loop_for_lease.transition_status(
           from: :queued,
           to: :failed,
-          error_message: "#{e.class}: #{e.message}",
+          error_message: SolidLoop::Redaction.redact_credentials("#{e.class}: #{e.message}"),
           execution_token: nil,
           lease_expires_at: nil
         )
@@ -119,7 +119,7 @@ module SolidLoop
       # loop row is not a stale-worker no-op).
       return false unless loop_record
 
-      error_msg = "#{error.class}: #{error.message}"
+      error_msg = SolidLoop::Redaction.redact_credentials("#{error.class}: #{error.message}")
       Rails.logger.error "LlmCompletionJob reconciling uncaught error: #{error_msg}\n#{error.backtrace&.take(10)&.join("\n")}"
 
       loop_record.transition_status(

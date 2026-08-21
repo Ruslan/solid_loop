@@ -5,7 +5,8 @@ load "rails/tasks/engine.rake"
 
 require "bundler/gem_tasks"
 
-# Top-level alias so `rake coverage:report` works alongside `rake app:coverage:report`
-namespace :coverage do
-  task(:report, [:sort, :filter, :git]) { |t, args| Rake::Task["app:coverage:report"].invoke(*args.to_a) }
-end
+# Development-only tasks live OUTSIDE lib/tasks/ so `Rails::Engine` never loads
+# them into a host application's Rake (where same-named tasks merge and
+# top-level constants collide). They are the gem's own tooling and are not
+# packaged — see the gemspec's file list.
+Dir[File.expand_path("tasks/*.rake", __dir__)].sort.each { |f| load f }

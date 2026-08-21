@@ -108,4 +108,30 @@ RSpec.describe SolidLoop::Dialects::OpenAi do
       expect(dialect.normalize_response(data)[:metadata]).not_to have_key("model")
     end
   end
+
+  describe "#apply_reasoning_strategies!" do
+    let(:messages) { [ { role: "assistant", content: "answer", _sl_reasoning: "because" } ] }
+
+    it "sends reasoning in its own field by default rather than welding it into content" do
+      dialect.apply_reasoning_strategies!(messages, nil)
+
+      expect(messages.first[:reasoning_content]).to eq("because")
+      expect(messages.first[:content]).to eq("answer")
+    end
+
+    it "honours an explicit [:xml] override" do
+      dialect.apply_reasoning_strategies!(messages, [ :xml ])
+      expect(messages.first[:content]).to eq("<think>\nbecause\n</think>\nanswer")
+    end
+
+    it "sends no reasoning at all for an explicit empty array" do
+      dialect.apply_reasoning_strategies!(messages, [])
+      expect(messages.first).to eq(role: "assistant", content: "answer")
+    end
+
+    it "returns the carry report" do
+      expect(dialect.apply_reasoning_strategies!(messages, nil))
+        .to eq(chars: 7, inline_chars: 0, messages: 1)
+    end
+  end
 end

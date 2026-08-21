@@ -63,9 +63,11 @@ RSpec.describe SolidLoop::LlmUsageParser do
         "cache_n" => 3,
         "predicted_per_second" => 42.456
       )
-      expect(result[:tokens_prompt]).to eq(12)
+      # prompt_n is the FRESH portion only; the prompt is prompt_n + cache_n.
+      # This expectation previously read 12/20 and so encoded the undercount.
+      expect(result[:tokens_prompt]).to eq(15)
       expect(result[:tokens_completion]).to eq(8)
-      expect(result[:tokens_total]).to eq(20)
+      expect(result[:tokens_total]).to eq(23)
       expect(result[:tokens_prompt_cached]).to eq(3)
       expect(result[:tps]).to eq(42.46)
     end

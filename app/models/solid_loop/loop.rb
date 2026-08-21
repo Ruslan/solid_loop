@@ -22,7 +22,29 @@ module SolidLoop
     }, default: :init
 
     ACTIVE_STATUSES = %w[init queued running].freeze
+
+    # Seconds this loop has actually WORKED: LLM generation plus tool execution.
+    # Derived rather than stored so it can never drift from the counters that
+    # feed it (`duration_generation` is incremented on both the success and the
+    # failure path; `duration_tools` on each tool invocation).
+    #
+    # This is what `max_duration` budgets against. Wall clock since `created_at`
+    # would also count time the loop spent paused, failed, or simply waiting in a
+    # queue — so a loop resumed after an outage could exhaust its whole budget
+    # having done none of the work, and a loop paused overnight would be dead on
+    # arrival. Work that a hard kill lost is not counted either, which is the
+    # right direction to err: you do not spend budget on work you did not get.
+    def work_duration
+      duration_generation.to_f + duration_tools.to_f
+    end
     STOPPABLE_STATUSES = (ACTIVE_STATUSES + [ "paused" ]).freeze
+
+    # Statuses `Base#resume!` will re-enter. `completed` is included on purpose:
+    # continuing a finished conversation is a legitimate operation for a chat.
+    # It is also the one that surprises callers who mean "restart what stalled" —
+    # a resumed `completed` loop appends to a run that had already reported its
+    # result — so `resume!` takes a `from:` to narrow this set.
+    RESUMABLE_STATUSES = %w[init paused failed completed].freeze
 
     def admin_frozen?
       frozen_at.present?

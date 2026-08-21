@@ -34,13 +34,13 @@ RSpec.describe SolidLoop::Dialects::Anthropic do
 
       expect(payload[:system]).to eq("You are helpful.")
       expect(payload[:model]).to eq("claude-3-5-sonnet")
-      expect(payload[:max_tokens]).to eq(8096)
+      expect(payload[:max_tokens]).to eq(64_000)
       expect(payload[:messages]).to eq([{ role: "user", content: "Hello" }])
     end
 
     it "defaults max_tokens and omits temperature when not provided" do
       payload = dialect.render_payload(messages: [{ role: "user", content: "Hi" }])
-      expect(payload[:max_tokens]).to eq(8096)
+      expect(payload[:max_tokens]).to eq(64_000)
       expect(payload).not_to have_key(:temperature)
       expect(payload).not_to have_key(:system)
     end
@@ -61,7 +61,8 @@ RSpec.describe SolidLoop::Dialects::Anthropic do
           {
             role: "assistant",
             content: "Let me check.",
-            _sl_reasoning: "thinking hard",
+            thinking: "thinking hard",
+            thinking_signature: "sig-1",
             tool_calls: [
               { id: "toolu_1", function: { name: "list_files", arguments: { path: "/" }.to_json } }
             ]
@@ -70,7 +71,7 @@ RSpec.describe SolidLoop::Dialects::Anthropic do
       )
 
       content = payload[:messages].first[:content]
-      expect(content).to include({ type: "thinking", thinking: "thinking hard" })
+      expect(content).to include({ type: "thinking", thinking: "thinking hard", signature: "sig-1" })
       expect(content).to include({ type: "text", text: "Let me check." })
       tool_use = content.find { |b| b[:type] == "tool_use" }
       expect(tool_use).to include(id: "toolu_1", name: "list_files", input: { "path" => "/" })
@@ -203,6 +204,62 @@ RSpec.describe SolidLoop::Dialects::Anthropic do
     it "surfaces the provider-echoed model in metadata" do
       data = { "content" => [{ "type" => "text", "text" => "hi" }], "model" => "claude-served" }
       expect(dialect.normalize_response(data)[:metadata]).to eq("model" => "claude-served")
+    end
+  end
+  describe "reasoning effort" do
+    it "nests the level under output_config" do
+      payload = dialect.render_payload(
+        messages: [ { role: "user", content: "Hi" } ],
+        reasoning_effort: "xhigh"
+      )
+      expect(payload[:output_config]).to eq(effort: "xhigh")
+    end
+
+    it "omits output_config entirely when no effort is set" do
+      payload = dialect.render_payload(messages: [ { role: "user", content: "Hi" } ])
+      expect(payload).not_to have_key(:output_config)
+    end
+  end
+
+  describe "#apply_reasoning_strategies!" do
+    it "returns a signed thinking block by default, leaving the body alone" do
+      messages = [ { role: "assistant", content: "answer", _sl_reasoning: "because", _sl_signature: "sig" } ]
+      dialect.apply_reasoning_strategies!(messages, nil)
+
+      expect(messages.first)
+        .to eq(role: "assistant", content: "answer", thinking: "because", thinking_signature: "sig")
+    end
+
+    it "sends no reasoning at all when no signature was captured" do
+      messages = [ { role: "assistant", content: "answer", _sl_reasoning: "because" } ]
+      dialect.apply_reasoning_strategies!(messages, nil)
+
+      expect(messages.first).to eq(role: "assistant", content: "answer")
+    end
+
+    it "still welds into content for an explicit [:xml] override" do
+      messages = [ { role: "assistant", content: "answer", _sl_reasoning: "because" } ]
+      dialect.apply_reasoning_strategies!(messages, [ :xml ])
+
+      expect(messages.first[:content]).to eq("<think>\nbecause\n</think>\nanswer")
+    end
+  end
+
+  describe "#extract_message_data" do
+    it "captures the signature the server issued with the thinking block" do
+      data = { "content" => [
+        { "type" => "thinking", "thinking" => "hmm", "signature" => "sig-abc" },
+        { "type" => "text", "text" => "answer" }
+      ] }
+
+      res = dialect.extract_message_data(data)
+      expect(res[:reasoning]).to eq("hmm")
+      expect(res[:metadata]).to eq("thought_signature" => "sig-abc")
+    end
+
+    it "omits the signature key when the block carries none" do
+      data = { "content" => [ { "type" => "text", "text" => "answer" } ] }
+      expect(dialect.extract_message_data(data)[:metadata]).to eq({})
     end
   end
 end

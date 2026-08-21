@@ -58,6 +58,38 @@ module SolidLoop
     # `LeaseRenewer#register`). Mirrors `SolidLoop::Base#max_duration`'s default (2h).
     attr_reader :default_max_duration
 
+    # How many times to RE-send an LLM request that failed transiently, on top of
+    # the first attempt. 0 disables retrying. Transient 429/5xx are routine for
+    # hosted providers — a shared-model 429 that carried `Retry-After: 30` used to
+    # fail the whole loop instantly, discarding the provider's own instruction.
+    attr_reader :llm_retries
+
+    # Backoff base (seconds). Delay for attempt N is `base * 2**(N-1)`, capped at
+    # `llm_retry_max_delay`, and OVERRIDDEN by the provider's `Retry-After` when
+    # it sends one (still capped) — the provider knows better than the curve.
+    attr_reader :llm_retry_base_delay
+
+    # Ceiling (seconds) on any single backoff wait, `Retry-After` included. A
+    # provider asking for a 30-minute wait must not park a worker for 30 minutes.
+    attr_reader :llm_retry_max_delay
+
+    # HTTP statuses treated as transient. 408/429 and the 5xx family; deliberately
+    # NOT 400/401/403/404/422 — those are deterministic and retrying only burns
+    # quota. Note 409 is included for providers that use it for "model loading".
+    attr_reader :llm_retry_statuses
+
+    # How long to keep `solid_loop_events` (wire logs) and the inbound MCP
+    # sessions issued by Mcp::Server. `nil` (the default) means keep forever —
+    # unbounded growth is the status quo, and silently deleting a host's audit
+    # trail on upgrade would be the wrong default. An ActiveSupport::Duration or
+    # a number of seconds. Swept by SolidLoop::Janitor via SolidLoop.prune!.
+    attr_reader :event_retention
+    attr_reader :mcp_inbound_session_retention
+
+    # Rows deleted per statement during a retention sweep. Keeps each lock short
+    # on tables that are being written to concurrently.
+    attr_reader :janitor_batch_size
+
     def initialize
       @lease_margin          = 60
       @queued_reap_threshold = 300
@@ -68,6 +100,56 @@ module SolidLoop
       # `max_duration` rather than never.
       @lease_leak_grace      = 300
       @default_max_duration  = 2.hours.to_i
+      @llm_retries           = 2
+      @llm_retry_base_delay  = 1.0
+      @llm_retry_max_delay   = 60.0
+      @llm_retry_statuses    = [ 408, 409, 429, 500, 502, 503, 504 ].freeze
+      @event_retention               = nil
+      @mcp_inbound_session_retention = nil
+      @janitor_batch_size            = 1_000
+    end
+
+    def event_retention=(duration)
+      @event_retention = normalize_retention(duration, "event_retention")
+    end
+
+    def mcp_inbound_session_retention=(duration)
+      @mcp_inbound_session_retention = normalize_retention(duration, "mcp_inbound_session_retention")
+    end
+
+    def janitor_batch_size=(count)
+      count = Integer(count)
+      raise ArgumentError, "janitor_batch_size must be > 0" unless count.positive?
+
+      @janitor_batch_size = count
+    end
+
+    def llm_retries=(count)
+      count = Integer(count)
+      raise ArgumentError, "llm_retries must be >= 0" if count.negative?
+
+      @llm_retries = count
+    end
+
+    def llm_retry_base_delay=(seconds)
+      seconds = Float(seconds)
+      raise ArgumentError, "llm_retry_base_delay must be > 0" unless seconds.positive?
+
+      @llm_retry_base_delay = seconds
+    end
+
+    def llm_retry_max_delay=(seconds)
+      seconds = Float(seconds)
+      raise ArgumentError, "llm_retry_max_delay must be > 0" unless seconds.positive?
+
+      @llm_retry_max_delay = seconds
+    end
+
+    def llm_retry_statuses=(statuses)
+      statuses = Array(statuses).map { |s| Integer(s) }
+      raise ArgumentError, "llm_retry_statuses must not be empty" if statuses.empty?
+
+      @llm_retry_statuses = statuses.freeze
     end
 
     def lease_margin=(seconds)
@@ -151,6 +233,17 @@ module SolidLoop
     end
 
     private
+
+    # nil (keep forever) or a positive Duration. A zero/negative window would
+    # delete every row on the next sweep, which is never what an operator means.
+    def normalize_retention(duration, name)
+      return nil if duration.nil?
+
+      seconds = duration.respond_to?(:to_i) ? duration.to_i : Integer(duration)
+      raise ArgumentError, "#{name} must be > 0 (use nil to keep forever)" unless seconds.positive?
+
+      duration
+    end
 
     # The slowest resolved HTTP MCP client timeout across the agent's `mcps`, or
     # nil if the agent exposes none / cannot be inspected. Matches the resolution

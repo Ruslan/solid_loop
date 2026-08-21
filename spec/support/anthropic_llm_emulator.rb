@@ -72,7 +72,15 @@ class AnthropicLlmEmulator
 
   def build_response(data)
     content_blocks = []
-    content_blocks << { "type" => "thinking", "thinking" => data[:reasoning] } if data[:reasoning].present?
+    if data[:reasoning].present?
+      # Anthropic issues a signature with every thinking block and verifies it
+      # when the block comes back, so the emulator always supplies one.
+      content_blocks << {
+        "type"      => "thinking",
+        "thinking"  => data[:reasoning],
+        "signature" => data[:signature] || "sig_#{SecureRandom.hex(4)}"
+      }
+    end
     content_blocks << { "type" => "text", "text" => data[:content] } if data[:content].present?
 
     Array(data[:tool_calls]).each do |tc|

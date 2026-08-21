@@ -40,25 +40,25 @@ Use `make ci` when you want the closest local approximation of the full gem vali
 
 ```bash
 # staged changes only
-rails 'coverage:report[worst,,staged]'
+bundle exec rake 'coverage:report[worst,,staged]'
 
 # all branch changes since main
-rails 'coverage:report[worst,,branch]'
+bundle exec rake 'coverage:report[worst,,branch]'
 
 # last commit
-rails 'coverage:report[worst,,head]'
+bundle exec rake 'coverage:report[worst,,head]'
 ```
 
 ## Explore Weak Spots
 
 ```bash
-rails 'coverage:report[partial]'
-rails 'coverage:report[partial,service]'
-rails 'coverage:report[worst,controller]'
-rails coverage:report
+bundle exec rake 'coverage:report[partial]'
+bundle exec rake 'coverage:report[partial,service]'
+bundle exec rake 'coverage:report[worst,controller]'
+bundle exec rake coverage:report
 ```
 
 ## Source Of Truth
 
-- Task implementation: `lib/tasks/coverage.rake`
+- Task implementation: `tasks/coverage.rake`
 - Coverage artifact: `coverage/coverage.json`

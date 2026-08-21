@@ -5,6 +5,18 @@ module SolidLoop
     def index
       @pagination = paginate(SolidLoop::Admin::McpSessionsQuery.new(params).call)
       @mcp_sessions = @pagination[:records]
+
+      # A session is only ever reused while its loop can still run, so "is this
+      # session still usable" is really "is its loop still alive" — plus whether
+      # tool discovery ever produced anything. Both are gathered in one grouped
+      # query each instead of touching `session.loop` / `session.mcp_tools` per
+      # row (an N+1 over two tables on every page view).
+      session_ids = @mcp_sessions.map(&:id)
+      @loop_statuses = SolidLoop::Loop
+        .where(id: @mcp_sessions.map(&:loop_id).compact.uniq)
+        .pluck(:id, :status)
+        .to_h
+      @tool_counts = SolidLoop::McpTool.where(mcp_session_id: session_ids).group(:mcp_session_id).count
     end
 
     def show

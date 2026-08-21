@@ -160,8 +160,10 @@ Lifecycle:
 - `DELETE` with a session header → session **terminated, row kept**
   (`terminated_at`), `204`. Destroying the row would cascade into its events —
   a client must not be able to erase its own audit trail with one request.
-- No TTL/eviction in 0.0.4; rows are cheap and admin-visible. Retention can
-  ride the 0.0.5 storage work.
+- No TTL/eviction in 0.0.4; rows are cheap and admin-visible. 0.0.5 adds
+  age-based retention: with `config.mcp_inbound_session_retention` set,
+  `SolidLoop::Janitor` deletes sessions older than that by `created_at`, and
+  their events with them. It stays `nil` (keep everything) by default.
 
 ## Observability
 

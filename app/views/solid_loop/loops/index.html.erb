@@ -34,8 +34,10 @@
       <th class="sl-table__th">ID</th>
       <th class="sl-table__th">Agent</th>
       <th class="sl-table__th">Status</th>
-      <th class="sl-table__th">Cost</th>
       <th class="sl-table__th">Steps</th>
+      <th class="sl-table__th" title="LLM generation + tool execution (Loop#work_duration)">Work</th>
+      <th class="sl-table__th">Tokens</th>
+      <th class="sl-table__th" title="Loop row last written — lease renewals, turn commits, status changes">Last Activity</th>
       <th class="sl-table__th">Created At</th>
       <th class="sl-table__th"></th>
     </tr>
@@ -69,8 +71,43 @@
             </div>
           <% end %>
         </td>
-        <td class="sl-table__td"><%= sl_money(loop.cost) %></td>
-        <td class="sl-table__td"><%= loop.step_count %></td>
+        <td class="sl-table__td"><span class="sl-metric"><%= loop.step_count %></span></td>
+        <td class="sl-table__td">
+          <%# Accumulated WORK, not wall clock: a loop that has generated and run
+              tools for 90 minutes reads very differently from one that was
+              created 90 minutes ago and has done nothing. Deliberately NOT
+              severity-coloured — this is a cumulative total, so "large" is what
+              a productive loop looks like, unlike a single call's latency. %>
+          <span class="sl-metric" title="<%= number_with_precision(loop.work_duration, precision: 3) %>s — generation <%= number_with_precision(loop.duration_generation, precision: 1) %>s + tools <%= number_with_precision(loop.duration_tools, precision: 1) %>s">
+            <%= sl_duration(loop.work_duration) %>
+          </span>
+        </td>
+        <td class="sl-table__td">
+          <span class="sl-metric"><%= sl_tokens(loop.tokens_total) %></span>
+          <%# Cost is folded in here rather than owning a column: under local
+              inference every row is $0.00, and a column of zeroes was crowding
+              out the numbers that do vary. It reappears the moment a priced
+              provider makes it non-zero. %>
+          <% if loop.cost.to_f.positive? %>
+            <span class="sl-metric__sub"><%= sl_money(loop.cost) %></span>
+          <% end %>
+        </td>
+        <td class="sl-table__td">
+          <%# `updated_at`, not the newest message's timestamp. The loop row is
+              written on every turn commit AND on every lease renewal
+              (LeaseRenewer sets `updated_at` explicitly), so it advances DURING
+              a long generation — while messages are only written at turn
+              boundaries, and streaming appends use `update_columns`, which skips
+              timestamps entirely. It is also already on the row: no join, no
+              N+1 on a page that lists 50 loops. %>
+          <span class="sl-metric <%= "sl-metric--#{sl_idle_severity(loop)}" if sl_idle_severity(loop) %>"
+                title="<%= loop.updated_at.strftime("%Y-%m-%d %H:%M:%S") %>">
+            <%= sl_time_ago(loop.updated_at) %>
+          </span>
+          <% if sl_idle_severity(loop) == :slow %>
+            <span class="sl-metric__sub">no activity — likely stalled</span>
+          <% end %>
+        </td>
         <td class="sl-table__td"><%= loop.created_at.strftime("%Y-%m-%d %H:%M") %></td>
         <td class="sl-table__td" style="text-align: right;">
           <%= link_to "View", loop_path(loop), class: "sl-btn sl-btn--small" %>

@@ -73,8 +73,24 @@ module SolidLoop
           tokens_prompt: usage_data[:tokens_prompt],
           tokens_completion: usage_data[:tokens_completion],
           tokens_total: usage_data[:tokens_total],
-          tokens_prompt_cached: usage_data[:tokens_prompt_cached],
-          tps: usage_data[:tps],
+          # Cached tokens are a SUBSET of the prompt, never more. Clamped at the
+          # persistence boundary rather than in one parser because the invariant
+          # belongs to the row: a provider that reports the two on different
+          # bases (llama.cpp counts `prompt_n` fresh-only) would otherwise store
+          # a cache figure larger than the prompt it supposedly came from, and
+          # every derived hit-rate would exceed 100%.
+          tokens_prompt_cached: usage_data[:tokens_prompt_cached].to_i
+            .clamp(0, usage_data[:tokens_prompt].to_i),
+          # The provider's own rate wins when it reports one (llama.cpp sends
+          # `predicted_per_second`); otherwise derive it here, where the decode
+          # window is known. Without this the column stayed 0.0 for every
+          # OpenAI/Anthropic/Gemini-dialect turn, so any SQL aggregate over it
+          # silently read as "zero throughput" instead of "not measured".
+          tps: (usage_data[:tps].to_f.positive? ? usage_data[:tps] : SolidLoop::Message.derive_tps(
+            tokens_completion: usage_data[:tokens_completion],
+            duration_generation: full_duration,
+            ttft: ttft
+          )),
           ttft: ttft,
           duration_thinking: duration_thinking,
           duration_generation: full_duration,
@@ -276,7 +292,7 @@ module SolidLoop
         env.error_headers = safe_response_headers(response)
         env.error_body = body
 
-        error_msg = "HTTP #{status}: #{body}"
+        error_msg = SolidLoop::Redaction.redact_credentials("HTTP #{status}: #{body}")
 
         is_context_limit = (status == 400) && (
           body.include?("maximum context length") ||

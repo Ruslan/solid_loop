@@ -22,10 +22,11 @@ RSpec.describe SolidLoop::Pipeline::Builder do
       expect(builder.middlewares).to eq([:a, :x, :b])
     end
 
-    it "inserts at the front when the target is unknown" do
+    it "raises instead of guessing a position when the target is unknown" do
       builder = described_class.new([:a, :b])
-      builder.insert_before(:missing, :x)
-      expect(builder.middlewares).to eq([:x, :a, :b])
+      expect { builder.insert_before(:missing, :x) }
+        .to raise_error(described_class::UnknownMiddleware, /:missing is not in this middleware stack/)
+      expect(builder.middlewares).to eq([:a, :b])
     end
   end
 
@@ -36,10 +37,11 @@ RSpec.describe SolidLoop::Pipeline::Builder do
       expect(builder.middlewares).to eq([:a, :x, :b])
     end
 
-    it "inserts after the last element when the target is unknown" do
+    it "raises instead of appending when the target is unknown" do
       builder = described_class.new([:a, :b])
-      builder.insert_after(:missing, :x)
-      expect(builder.middlewares).to eq([:a, :b, :x])
+      expect { builder.insert_after(:missing, :x) }
+        .to raise_error(described_class::UnknownMiddleware)
+      expect(builder.middlewares).to eq([:a, :b])
     end
   end
 
@@ -50,10 +52,10 @@ RSpec.describe SolidLoop::Pipeline::Builder do
       expect(builder.middlewares).to eq([:a, :x])
     end
 
-    it "appends when the target is not present" do
+    it "raises instead of appending when the target is not present" do
       builder = described_class.new([:a])
-      builder.replace(:missing, :x)
-      expect(builder.middlewares).to eq([:a, :x])
+      expect { builder.replace(:missing, :x) }.to raise_error(described_class::UnknownMiddleware)
+      expect(builder.middlewares).to eq([:a])
     end
   end
 
@@ -61,5 +63,17 @@ RSpec.describe SolidLoop::Pipeline::Builder do
     builder = described_class.new([:a, :b])
     builder.delete(:a)
     expect(builder.middlewares).to eq([:b])
+  end
+
+  it "tolerates deleting a middleware that is not present" do
+    builder = described_class.new([:a])
+    expect { builder.delete(:missing) }.not_to raise_error
+    expect(builder.middlewares).to eq([:a])
+  end
+
+  it "names the known middlewares in the error so a stale constant is diagnosable" do
+    builder = described_class.new([String, Integer])
+    expect { builder.insert_before(Float, :x) }
+      .to raise_error(described_class::UnknownMiddleware, /String, Integer/)
   end
 end

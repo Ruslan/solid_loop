@@ -1,3 +1,7 @@
+<div class="sl-page-header">
+  <h2>Tool Calls</h2>
+</div>
+
 <div class="sl-card">
   <%= form_with url: tool_calls_path, method: :get, class: "sl-page-header__actions", style: "justify-content: flex-start; flex-wrap: wrap;" do |f| %>
     <div style="display: flex; align-items: center; gap: 8px;">
@@ -6,7 +10,11 @@
     </div>
     <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
       <span class="sl-stat-card__label">Function:</span>
-      <%= f.text_field :function_name, value: params[:function_name], class: "sl-btn sl-btn--small", placeholder: "list_files" %>
+      <%= f.select :function_name,
+          options_for_select([["All Functions", ""]] + @function_names.map { |name| [name, name] }, params[:function_name]),
+          {},
+          class: "sl-btn sl-btn--small",
+          onchange: "this.form.submit()" %>
     </div>
     <div style="display: flex; align-items: center; gap: 8px; margin-left: 20px;">
       <span class="sl-stat-card__label">Status:</span>
@@ -27,20 +35,27 @@
   <thead>
     <tr>
       <th class="sl-table__th">ID</th>
-      <th class="sl-table__th">Message ID</th>
+      <th class="sl-table__th">Loop</th>
+      <th class="sl-table__th">Message</th>
       <th class="sl-table__th">Function</th>
       <th class="sl-table__th">Status</th>
+      <th class="sl-table__th">Duration</th>
       <th class="sl-table__th">Created At</th>
       <th class="sl-table__th">Actions</th>
     </tr>
   </thead>
   <tbody>
     <% @tool_calls.each do |tool_call| %>
+      <% loop_id = @loop_ids_by_message[tool_call.message_id] %>
       <tr>
         <td class="sl-table__td"><%= tool_call.id %></td>
+        <td class="sl-table__td">
+          <%= link_to "##{loop_id}", loop_path(loop_id) if loop_id %>
+        </td>
         <td class="sl-table__td"><%= link_to tool_call.message_id, message_path(tool_call.message_id) if tool_call.message_id %></td>
-        <td class="sl-table__td"><%= tool_call.function_name %></td>
+        <td class="sl-table__td"><strong><%= tool_call.function_name %></strong></td>
         <td class="sl-table__td"><span class="sl-badge sl-badge--<%= tool_call.error_message.present? ? 'error' : 'success' %>"><%= tool_call.error_message.present? ? 'failed' : 'success' %></span></td>
+        <td class="sl-table__td"><%= sl_duration_cell(tool_call.duration, scale: :tool) %></td>
         <td class="sl-table__td"><%= tool_call.created_at.strftime("%Y-%m-%d %H:%M") %></td>
         <td class="sl-table__td">
           <%= link_to "View", tool_call_path(tool_call), class: "sl-btn sl-btn--small" %>
